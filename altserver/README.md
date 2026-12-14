@@ -1,6 +1,6 @@
 # Patched AltServer-Linux
 
-`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r3` release on x86_64 and aarch64 instead
+`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r4` release on x86_64 and aarch64 instead
 of NyaMisty's AltServer-Linux v0.0.5. That release is built from the files in this folder by
 `.github/workflows/build-altserver.yml`.
 
@@ -46,8 +46,11 @@ On top of AltServer-Linux `78764512` (`versions.env` pins every source):
   code validation and second sign-in use fresh anisette data, and when Apple sends the two-factor code by itself
   (`hsc` 409 without `au`) AltServer asks for it without requesting another one. Also drops the
   `Connection: close` header, because cpprestsdk always adds `Connection: Keep-Alive`.
+- `patches/upstream/0005-…`: when Apple answers sign-in with `hsc` 434 (anisette data out of sync), AltServer asks the
+  anisette server to resynchronize and signs in again once, like AltSign; GrandSlam errors are logged with their `hsc`.
 - `patches/altserver-linux/0002-…`: AltServer-Linux reads that User-Agent from an optional `User-Agent` field of the
   anisette server's JSON and fetches fresh anisette data between sign-in steps.
+- `patches/altserver-linux/0003-…`: AltServer-Linux passes Apple's resync value to the anisette server as `?sim=`.
 - `patches/altserver-linux/0001-…`: the old ldid needed Windows paths rewritten while building; the new one handles
   both separators, so the rewrite step only renames `main()`.
 
