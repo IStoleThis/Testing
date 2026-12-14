@@ -23,8 +23,8 @@ DEBUGGING = False
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 HTTP_TIMEOUT = 30
 
-# Repository the `u` option updates this script from.
-# If you run a fork, point this at the fork, otherwise an update replaces your main.py with upstream's.
+# Repository this script updates itself from when it starts (and with the `u` option).
+# If you fork this repository, point this at your fork, otherwise main.py is replaced with this one's.
 SCRIPT_REPO = "IStoleThis/Testing"
 SCRIPT_BRANCH = "rewrite"
 
@@ -75,7 +75,6 @@ Latest_AltStore_Version = ""
 Latest_AltStore_MinOS = ""
 Latest_Netmuxd_Version = ""
 Latest_Anisette_Server_Version = ""
-Latest_Script_Version = ""
 
 # PATH AND URL
 """
@@ -95,7 +94,7 @@ Netmuxd_URL = ""
 ANISETTE_SERVER_PATH = os.path.join(RESOURCE_DIRECTORY, "anisette-server")
 Anisette_Server_URL = ""
 
-SCRIPT_PATH = os.path.join(CURRENT_DIRECTORY, "main.py")
+SCRIPT_PATH = os.path.realpath(__file__)
 SCRIPT_URL = f"https://raw.githubusercontent.com/{SCRIPT_REPO}/{SCRIPT_BRANCH}/main.py"
 
 # UPDATABLE BOOLS
@@ -106,7 +105,6 @@ AltServer_Is_Updatable = False
 AltStore_Is_Updatable = False
 Nermuxd_Is_Updatable = False
 Anisette_Server_Is_Updatable = False
-Script_Is_Updatable = False
 
 
 Version_Fetched = False
@@ -162,7 +160,7 @@ def GitHubLatestRelease(repo, optional=False):
 def FetchVersion() -> dict:
     print("Fetching version ...")
 
-    global Latest_AltServer_Version, Latest_AltStore_Version, Latest_AltStore_MinOS, Latest_Anisette_Server_Version, Latest_Netmuxd_Version, Latest_Script_Version
+    global Latest_AltServer_Version, Latest_AltStore_Version, Latest_AltStore_MinOS, Latest_Anisette_Server_Version, Latest_Netmuxd_Version
 
     AltStore_Source = requests.get(
         "https://cdn.altstore.io/file/altstore/apps.json", timeout=HTTP_TIMEOUT)
@@ -181,13 +179,6 @@ def FetchVersion() -> dict:
     Netmuxd_Release = GitHubLatestRelease("jkcoxson/netmuxd")
     Latest_Netmuxd_Version = Netmuxd_Release["tag_name"]
     Latest_Anisette_Server_Version = GitHubLatestRelease("Dadoum/Provision")["tag_name"]
-    try:
-        # A fork without releases has no "latest" release; that should not stop the script
-        Script_Release = GitHubLatestRelease(SCRIPT_REPO, optional=True)
-        Latest_Script_Version = Script_Release["tag_name"] if Script_Release else ""
-    except RuntimeError as error:
-        print(f"Could not check for script updates : {error}")
-        Latest_Script_Version = ""
 
     global Altserver_URL, AltStore_URL, Netmuxd_URL, Anisette_Server_URL, Version_Fetched
 
@@ -211,7 +202,7 @@ def FetchVersion() -> dict:
 
     print("Done")
     json_data = {"AltServer": Latest_AltServer_Version, "AltStore": Latest_AltStore_Version, "Netmuxd": Latest_Netmuxd_Version,
-                 "Anisette-Server": Latest_Anisette_Server_Version, "Script": Latest_Script_Version}
+                 "Anisette-Server": Latest_Anisette_Server_Version}
     DebugPrint(json_data)
     return json_data
 
@@ -346,15 +337,14 @@ def CheckUpdate() -> bool:
             return True
         return False
 
-    global Script_Is_Updatable, AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable, Anisette_Server_Is_Updatable
+    global AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable, Anisette_Server_Is_Updatable
     # Recomputed on every check, so a finished update is not reported again
-    Script_Is_Updatable = outdated("Script", Latest_Script_Version)
     AltServer_Is_Updatable = outdated("AltServer", Latest_AltServer_Version)
     AltStore_Is_Updatable = outdated("AltStore", Latest_AltStore_Version)
     Nermuxd_Is_Updatable = NETMUXD_IS_AVAILABLE and outdated("Netmuxd", Latest_Netmuxd_Version)
     Anisette_Server_Is_Updatable = outdated("Anisette-Server", Latest_Anisette_Server_Version)
 
-    return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable or Anisette_Server_Is_Updatable or Script_Is_Updatable
+    return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable or Anisette_Server_Is_Updatable
 
 
 def DownloadUpdates() -> bool:
@@ -387,48 +377,98 @@ def DownloadUpdates() -> bool:
     return restart_needed
 
 
-def DownloadScript():
+SCRIPT_UPDATE_ERRORS = (requests.RequestException, UnicodeDecodeError, SyntaxError, ValueError)
+
+
+def FetchScript() -> bytes:
+    """Downloads the newest main.py from SCRIPT_REPO and checks that it is a complete script."""
     response = requests.get(SCRIPT_URL, timeout=HTTP_TIMEOUT)
     response.raise_for_status()
-    source = response.content.decode("utf-8")
+    source = response.content
     # Never replace main.py with an error page or a truncated download
-    compile(source, SCRIPT_PATH, "exec")
-    if "def main(" not in source:
+    compile(source.decode("utf-8"), SCRIPT_PATH, "exec")
+    if b"def main(" not in source:
         raise ValueError("downloaded file does not look like main.py")
+    return source
+
+
+def ScriptIsCurrent(source: bytes) -> bool:
+    with open(SCRIPT_PATH, "rb") as current:
+        return current.read() == source
+
+
+def InstallScript(source: bytes):
     temporary = SCRIPT_PATH + ".part"
     try:
-        with open(temporary, "w", encoding="utf-8") as output:
+        with open(temporary, "wb") as output:
             output.write(source)
+        shutil.copymode(SCRIPT_PATH, temporary)
         os.replace(temporary, SCRIPT_PATH)
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
 
 
+def DownloadScript():
+    InstallScript(FetchScript())
+
+
+def BackUpScript():
+    shutil.copy2(SCRIPT_PATH, SCRIPT_PATH + ".old")
+
+
+def SelfUpdate():
+    """Runs at start: replaces this file with the newest main.py from SCRIPT_REPO and restarts with it.
+
+    Skipped in a git checkout (use git pull there) and when ALTSERVER_SCRIPT_NO_UPDATE is set.
+    """
+    # Set just before restarting, so a new version is checked once and never in a loop
+    if os.environ.pop("ALTSERVER_SCRIPT_UPDATED", None) or os.environ.get("ALTSERVER_SCRIPT_NO_UPDATE"):
+        return
+    if os.path.exists(os.path.join(CURRENT_DIRECTORY, ".git")):
+        DebugPrint("Running from a git checkout, update it with git pull")
+        return
+    try:
+        source = FetchScript()
+    except SCRIPT_UPDATE_ERRORS as error:
+        print(f"Could not check for script updates : {error}")
+        return
+    if ScriptIsCurrent(source):
+        return
+    print(f"Updating {os.path.basename(SCRIPT_PATH)} from {SCRIPT_REPO} ...")
+    BackUpScript()
+    InstallScript(source)
+    print(f"Updated, restarting with the new version (the previous one is saved as {os.path.basename(SCRIPT_PATH)}.old)\n")
+    sys.stdout.flush()
+    os.environ["ALTSERVER_SCRIPT_UPDATED"] = "1"
+    os.execv(sys.executable, [sys.executable, SCRIPT_PATH] + sys.argv[1:])
+
+
 def Update():
-    if not CheckUpdate():
+    resources_outdated = CheckUpdate()
+    script_source = None
+    try:
+        source = FetchScript()
+        if not ScriptIsCurrent(source):
+            script_source = source
+            print(f"{os.path.basename(SCRIPT_PATH)} is updatable")
+    except SCRIPT_UPDATE_ERRORS as error:
+        print(f"Could not check for script updates : {error}")
+    if not resources_outdated and script_source is None:
         print("All resources and script are up to date :)")
         return
     answer = getAnswer("Update available, Update now ? (y/n) : ").lower()
     if answer != 'y':
         return
     restart_needed = DownloadUpdates()
-    # Update script
-    if Script_Is_Updatable:
-        print(
-            f"Downloading the latest script [{Latest_Script_Version}] from {SCRIPT_REPO} ...")
-        try:
-            DownloadScript()
-        except (requests.RequestException, UnicodeDecodeError, SyntaxError, ValueError) as error:
-            print(f"Script update failed, keeping the current main.py : {error}")
-        else:
-            current_version_json["Script"] = Latest_Script_Version
-            with open(VERSION_JSON_PATH, "w") as outfile:
-                json.dump(current_version_json, outfile)
-            restart_needed = True
+    if script_source is not None:
+        print(f"Updating {os.path.basename(SCRIPT_PATH)} from {SCRIPT_REPO} ...")
+        BackUpScript()
+        InstallScript(script_source)
+        restart_needed = True
 
     if restart_needed:
-        print(f"\n\nUpdate done\nYou can find update log in https://github.com/{SCRIPT_REPO}/releases\nRestart the script to use the updated programs\nUse `e` option to exit the script\n\n")
+        print("\n\nUpdate done\nRestart the script to use the updated programs\nUse `e` option to exit the script\n\n")
     else:
         print("\nUpdate done\n")
 
@@ -754,6 +794,8 @@ def main():
         print("Please connect to network and re-run the script")
         input("Press enter to exit : ")
         exit(-1)
+    # Before anything starts in the background, so a restart with the new version leaves nothing behind
+    SelfUpdate()
     CheckResource()
     try:
         CheckUpdate()
@@ -851,7 +893,7 @@ OPTIONS
     p, --Pair
         Show paired devices
     u, --Update
-        Update this script
+        Update AltServer, AltStore, netmuxd, anisette-server and this script
 
 Logs of the background processes are in the logs folder next to main.py
 

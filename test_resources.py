@@ -40,7 +40,6 @@ class ResourceTests(unittest.TestCase):
             {"tag_name": "v0.0.5"},
             {"tag_name": "v0.4.3", "assets": assets},
             {"tag_name": "2.2.0"},
-            {"tag_name": "1.0.2"},
         ]
         if arch in main.PATCHED_ALTSERVER_ARCHS:
             # The patched AltServer comes from this repository's release, not NyaMisty's latest release

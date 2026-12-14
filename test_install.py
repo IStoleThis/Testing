@@ -7,8 +7,6 @@ from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import requests
-
 import main
 
 
@@ -148,7 +146,7 @@ class ScriptUpdateTests(QuietTestCase):
         self.download(b"def main():\n    print('new')\n")
         self.assertIn("new", self.script.read_text())
 
-    def test_fork_without_releases_still_starts(self):
+    def test_altstore_is_picked_by_bundle_id(self):
         responses = [
             Mock(json=Mock(return_value={"apps": [
                 {"bundleIdentifier": "com.rileytestut.AltStore.Beta", "versions": [{"version": "beta", "downloadURL": "beta.ipa"}]},
@@ -156,7 +154,6 @@ class ScriptUpdateTests(QuietTestCase):
             ]})),
             Mock(json=Mock(return_value={"tag_name": "v0.4.3", "assets": []})),
             Mock(json=Mock(return_value={"tag_name": "2.2.0"})),
-            Mock(status_code=404, raise_for_status=Mock(side_effect=requests.HTTPError("404 Not Found"))),
         ]
         with patch.object(main.requests, "get", side_effect=responses), patch.object(main, "ARCH", "x86_64"), \
                 patch.object(main, "NETMUXD_IS_AVAILABLE", True), patch.object(main, "Netmuxd_is_on", True):
@@ -164,8 +161,6 @@ class ScriptUpdateTests(QuietTestCase):
             self.assertEqual(main.AltStore_URL, "2_2_1.ipa")
             self.assertEqual(main.Latest_AltStore_MinOS, "14.0")
         self.assertEqual(versions["AltStore"], "2.2.1")
-        self.assertEqual(versions["Script"], "")
-        self.assertNotIn("Could not check", self.output.getvalue())
 
 
 class BackgroundProcessTests(QuietTestCase):

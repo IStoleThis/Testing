@@ -35,12 +35,16 @@ class UpdateOptionTests(unittest.TestCase):
             "Latest_AltStore_Version": "2.3.4",
             "Latest_Netmuxd_Version": "v0.4.4",
             "Latest_Anisette_Server_Version": "2.2.0",
-            "Latest_Script_Version": "",
             "AltStore_URL": "https://example.invalid/2_3_4.ipa",
         }.items():
             self.context.enter_context(patch.object(main, name, value))
         self.context.enter_context(patch.object(main, "current_version_json", dict(versions), create=True))
         self.context.enter_context(patch.object(main, "getAnswer", return_value="y"))
+        # The copy of main.py on GitHub is the same as this one
+        script = self.root / "main.py"
+        script.write_bytes(b"def main():\n    pass\n")
+        self.context.enter_context(patch.object(main, "SCRIPT_PATH", str(script)))
+        self.context.enter_context(patch.object(main, "FetchScript", return_value=script.read_bytes()))
 
     def stored(self):
         return json.loads((self.root / "version.json").read_text())
