@@ -1,0 +1,382 @@
+Subject: [PATCH] Sign in with the anisette server's identity and Apple's current two-factor flow
+
+Since October 2026 Apple only accepts sign-ins whose User-Agent and X-MMe-Client-Info match the client that
+generated the anisette data, refuses anisette data made with Apple Music for Android's libraries (Provision), and
+often sends the two-factor code by itself. Ports the matching AltSign changes (rileytestut/AltSign, notarized branch):
+
+- AppleAPI::setAuthenticationUserAgent: the User-Agent for GrandSlam and two-factor requests, set from the anisette
+  server (AltSign authenticationUserAgent, 06c4bdd, a6db2d7)
+- AppleAPI::setAnisetteDataRefreshHandler: fresh anisette data for the token request, the code validation and the
+  sign-in after two-factor, because Apple rejects one-time passwords that were already used (AltSign)
+- hsc 409 without "au" means Apple already sent a code: ask for it without requesting another (AltSign 1599a32)
+- sign in again after two-factor without prompting again (AltSign 928cd38)
+- a clear message for Apple IDs that only get codes by text message, which this port doesn't support
+- no "Connection: close": cpprestsdk always adds "Connection: Keep-Alive", so requests had two contradicting
+  Connection headers
+
+Applies after 0003, to upstream_repo (AltServer-Windows 1.5.0) in NyaMisty/AltServer-Linux.
+---
+diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
+index 668f3be..bfcaa6c 100755
+--- a/AltSign/AppleAPI+Authentication.cpp
++++ b/AltSign/AppleAPI+Authentication.cpp
+@@ -215,6 +215,49 @@ std::vector<unsigned char> ALTCreateAppTokensChecksum(std::vector<unsigned char>
+ 	return checksum;
+ }
+ 
++// GrandSlam answers HTTP 503 to sign-in requests whose User-Agent and X-MMe-Client-Info don't match the client
++// that generated the anisette data, and to most requests whose User-Agent has no Darwin version (AltSign 06c4bdd,
++// a6db2d7). main.py's anisette bridge passes the anisette server's User-Agent through AnisetteDataManager.
++std::string AppleAPI::authenticationUserAgent()
++{
++	std::lock_guard<std::mutex> lock(this->_authenticationMutex);
++	return this->_authenticationUserAgent.value_or("akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0");
++}
++
++void AppleAPI::setAuthenticationUserAgent(std::optional<std::string> userAgent)
++{
++	std::lock_guard<std::mutex> lock(this->_authenticationMutex);
++	this->_authenticationUserAgent = userAgent;
++}
++
++void AppleAPI::setAnisetteDataRefreshHandler(std::function<std::shared_ptr<AnisetteData>(void)> handler)
++{
++	std::lock_guard<std::mutex> lock(this->_authenticationMutex);
++	this->_anisetteDataRefreshHandler = handler;
++}
++
++std::shared_ptr<AnisetteData> AppleAPI::RefreshAnisetteData(std::shared_ptr<AnisetteData> anisetteData)
++{
++	std::function<std::shared_ptr<AnisetteData>(void)> handler;
++	{
++		std::lock_guard<std::mutex> lock(this->_authenticationMutex);
++		handler = this->_anisetteDataRefreshHandler;
++	}
++
++	if (!handler)
++	{
++		return anisetteData;
++	}
++
++	auto freshAnisetteData = handler();
++	if (freshAnisetteData == nullptr)
++	{
++		throw APIError(APIErrorCode::InvalidAnisetteData);
++	}
++
++	return freshAnisetteData;
++}
++
+ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> AppleAPI::Authenticate(
+ 	std::string appleID,
+ 	std::string password,
+@@ -539,29 +582,49 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 					throw APIError(APIErrorCode::InvalidResponse);
+ 				}
+ 
+-				bool isTwoFactorEnabled = false;
+-
++				std::string authType;
+ 				auto authTypeNode = plist_dict_get_item(statusDictionary, "au");
+-				if (authTypeNode != nullptr)
++				if (authTypeNode != nullptr && plist_get_node_type(authTypeNode) == PLIST_STRING)
+ 				{
+-					char* authType = nullptr;
+-					plist_get_string_val(authTypeNode, &authType);
+-
+-					if (std::string(authType) == "trustedDeviceSecondaryAuth")
++					char* authTypeString = nullptr;
++					plist_get_string_val(authTypeNode, &authTypeString);
++					if (authTypeString != nullptr)
+ 					{
+-						isTwoFactorEnabled = true;
++						authType = authTypeString;
++						free(authTypeString);
+ 					}
+ 				}
+ 
++				uint64_t hsc = 0;
++				auto hscNode = plist_dict_get_item(statusDictionary, "hsc");
++				if (hscNode != nullptr && plist_get_node_type(hscNode) == PLIST_UINT)
++				{
++					plist_get_uint_val(hscNode, &hsc);
++				}
++
++				// Since October 2026 Apple often sends the code to trusted devices on its own. It then answers with hsc 409
++				// and no "au" value instead of "trustedDeviceSecondaryAuth" (AltSign 1599a32).
++				bool isCodeAlreadySent = authType.empty() && hsc == 409;
++				bool isTwoFactorEnabled = (authType == "trustedDeviceSecondaryAuth") || isCodeAlreadySent;
++
++				if (authType == "secondaryAuth")
++				{
++					odslog("This Apple ID gets its two-factor codes by text message only, which AltServer-Linux doesn't support. "
++						"Sign in to it on an iPhone, iPad or Mac so it gets a trusted device, then try again.");
++					throw APIError(APIErrorCode::RequiresTwoFactorAuthentication);
++				}
++
+ 				if (isTwoFactorEnabled)
+ 				{
+ 					odslog("Requires two factor...");
+ 
+ 					if (verificationHandler.has_value())
+ 					{
+-						return this->RequestTwoFactorCode(adsid, idmsToken, anisetteData, *verificationHandler)
++						return this->RequestTwoFactorCode(adsid, idmsToken, anisetteData, isCodeAlreadySent, *verificationHandler)
+ 						.then([=](bool success) {
+-							return this->Authenticate(appleID, password, anisetteData, std::nullopt);
++							// Apple accepted the code: sign in again with fresh anisette data. Without a verification handler this
++							// fails instead of prompting again if Apple asks for another code (AltSign 928cd38).
++							return this->Authenticate(appleID, password, this->RefreshAnisetteData(anisetteData), std::nullopt);
+ 						});
+ 					}
+ 					else
+@@ -595,6 +658,10 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 
+ 					auto checksum = ALTCreateAppTokensChecksum(sk, adsid, { "com.apple.gs.xcode.auth" });
+ 
++					// Apple rejects one-time passwords that were already used, so the token request and the session use fresh
++					// anisette data (AltSign).
++					auto tokenAnisetteData = this->RefreshAnisetteData(anisetteData);
++
+ 					time_t time;
+ 					struct tm* tm;
+ 					char dateString[64];
+@@ -611,9 +678,9 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 					{ "prkgen", plist_new_string("true") },
+ 					{ "svct", plist_new_string("iCloud") },
+ 					{ "loc", plist_new_string("en_US") },
+-					{ "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()) },
+-					{ "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()) },
+-					{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) }
++					{ "X-Apple-I-MD", plist_new_string(tokenAnisetteData->oneTimePassword().c_str()) },
++					{ "X-Apple-I-MD-M", plist_new_string(tokenAnisetteData->machineID().c_str()) },
++					{ "X-Mme-Device-Id", plist_new_string(tokenAnisetteData->deviceUniqueIdentifier().c_str()) }
+ 					};
+ 
+ 					auto cpd = plist_new_dict();
+@@ -633,9 +700,9 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 					};
+ 
+ 					*adsidValue = std::string(adsid);
+-					return this->FetchAuthToken(parameters, sk, anisetteData)
++					return this->FetchAuthToken(parameters, sk, tokenAnisetteData)
+ 					.then([=](std::string token) {
+-						auto session = std::make_shared<AppleAPISession>(*adsidValue, token, anisetteData);
++						auto session = std::make_shared<AppleAPISession>(*adsidValue, token, tokenAnisetteData);
+ 						*sessionValue = *session;
+ 
+ 						return this->FetchAccount(session);
+@@ -723,6 +790,7 @@ pplx::task<bool> AppleAPI::RequestTwoFactorCode(
+ 	std::string dsid,
+ 	std::string idmsToken,
+ 	std::shared_ptr<AnisetteData> anisetteData,
++	bool isCodeAlreadySent,
+ 	const std::function <pplx::task<std::optional<std::string>>(void)>& verificationHandler)
+ {
+ 	std::wstring url = L"/auth/verify/trusteddevice";
+@@ -732,43 +800,48 @@ pplx::task<bool> AppleAPI::RequestTwoFactorCode(
+ 	http_request request(methods::GET);
+ 	request.set_request_uri(builder.to_string());
+ 
+-	time_t time;
+-	struct tm* tm;
+-	char dateString[64];
+-
+-	time = anisetteData->date().tv_sec;
+-	tm = localtime(&time);
+-
+-	strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+-
+ 	std::string identityToken = dsid + ":" + idmsToken;
+ 
+ 	std::vector<unsigned char> identityTokenData(identityToken.begin(), identityToken.end());
+ 	auto encodedIdentityToken = utility::conversions::to_base64(identityTokenData);
+ 
+-	std::map<utility::string_t, utility::string_t> headers = {
+-		{L"Content-Type", L"text/x-xml-plist"},
+-		{L"User-Agent", L"akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0"},
+-		{L"Accept", L"text/x-xml-plist"},
+-		{L"Accept-Language", L"en-us"},
+-		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
+-		{L"X-Xcode-Version", L"27.0 (27A5218g)"},
+-		{L"Connection", L"close"},
++	// The same headers as AltSign, except Connection: cpprestsdk always adds "Connection: Keep-Alive" and a second,
++	// contradicting Connection header makes the request malformed. Every GSA request has its own connection anyway.
++	auto makeHeaders = [this, encodedIdentityToken](std::shared_ptr<AnisetteData> anisetteData) {
++		time_t time;
++		struct tm* tm;
++		char dateString[64];
++
++		time = anisetteData->date().tv_sec;
++		tm = localtime(&time);
++
++		strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+ 
+-		{L"X-Apple-Identity-Token", encodedIdentityToken},
+-		{L"X-Apple-I-MD-M", WideStringFromString(anisetteData->machineID()) },
+-		{L"X-Apple-I-MD", WideStringFromString(anisetteData->oneTimePassword()) },
+-		{L"X-Apple-I-MD-LU", WideStringFromString(anisetteData->localUserID()) },
+-		{L"X-Apple-I-MD-RINFO", WideStringFromString(std::to_string(anisetteData->routingInfo())) },
++		std::map<utility::string_t, utility::string_t> headers = {
++			{L"Content-Type", L"text/x-xml-plist"},
++			{L"User-Agent", WideStringFromString(this->authenticationUserAgent())},
++			{L"Accept", L"text/x-xml-plist"},
++			{L"Accept-Language", L"en-us"},
++			{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
++			{L"X-Xcode-Version", L"27.0 (27A5218g)"},
+ 
+-		{L"X-Mme-Device-Id", WideStringFromString(anisetteData->deviceUniqueIdentifier()) },
+-		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription()) },
+-		{L"X-Apple-I-Client-Time", WideStringFromString(dateString) },
+-		{L"X-Apple-Locale", WideStringFromString(anisetteData->locale()) },
+-		{L"X-Apple-I-TimeZone", WideStringFromString(anisetteData->timeZone()) },
++			{L"X-Apple-Identity-Token", encodedIdentityToken},
++			{L"X-Apple-I-MD-M", WideStringFromString(anisetteData->machineID()) },
++			{L"X-Apple-I-MD", WideStringFromString(anisetteData->oneTimePassword()) },
++			{L"X-Apple-I-MD-LU", WideStringFromString(anisetteData->localUserID()) },
++			{L"X-Apple-I-MD-RINFO", WideStringFromString(std::to_string(anisetteData->routingInfo())) },
++
++			{L"X-Mme-Device-Id", WideStringFromString(anisetteData->deviceUniqueIdentifier()) },
++			{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription()) },
++			{L"X-Apple-I-Client-Time", WideStringFromString(dateString) },
++			{L"X-Apple-Locale", WideStringFromString(anisetteData->locale()) },
++			{L"X-Apple-I-TimeZone", WideStringFromString(anisetteData->timeZone()) },
++		};
++
++		return headers;
+ 	};
+ 
+-	for (auto& pair : headers)
++	for (auto& pair : makeHeaders(anisetteData))
+ 	{
+ 		if (request.headers().has(pair.first))
+ 		{
+@@ -778,26 +851,45 @@ pplx::task<bool> AppleAPI::RequestTwoFactorCode(
+ 		request.headers().add(pair.first, pair.second);
+ 	}
+ 
+-	auto task = this->gsaClient().request(request)
+-		.then([=](http_response response)
+-			{
+-				return response.content_ready();
+-			})
+-		.then([=](http_response response)
+-			{
+-				odslog("Received 2FA response status code: " << response.status_code());
+-				return response.extract_vector();
+-			})
+-				.then([=](std::vector<unsigned char> decompressedData)
++	pplx::task<void> codeRequested;
++	if (isCodeAlreadySent)
++	{
++		// Asking for another code here would make the one Apple already sent stop working (AltSign 1599a32).
++		odslog("Apple sent a verification code to your trusted devices.");
++		codeRequested = pplx::task_from_result();
++	}
++	else
++	{
++		codeRequested = this->gsaClient().request(request)
++			.then([=](http_response response)
++				{
++					return response.content_ready();
++				})
++			.then([=](http_response response)
++				{
++					odslog("Received 2FA response status code: " << response.status_code());
++					if (response.status_code() < 200 || response.status_code() >= 300)
++					{
++						odslog("Could not request a verification code from Apple (HTTP " << response.status_code() << ").");
++						throw APIError(APIErrorCode::InvalidResponse);
++					}
++				});
++	}
++
++	auto task = codeRequested
++				.then([=]()
+ 					{
+ 						return verificationHandler();
+ 					})
+-				.then([this, headers](std::optional<std::string> verificationCode) {
++				.then([this, makeHeaders, anisetteData](std::optional<std::string> verificationCode) {
+ 						if (!verificationCode.has_value())
+ 						{
+ 							throw APIError(APIErrorCode::RequiresTwoFactorAuthentication);
+ 						}
+ 
++						// Typing the code can take longer than the one-time password stays valid, so use fresh anisette data.
++						auto headers = makeHeaders(this->RefreshAnisetteData(anisetteData));
++
+ 						// Send verification code request.
+ 						std::wstring url = L"/grandslam/GsService2/validate";
+ 						auto encodedURI = web::uri::encode_uri(url);
+@@ -943,16 +1035,16 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 	uint32_t length = 0;
+ 	plist_to_xml(plist, &plistXML, &length);
+ 
+-	// Same headers as AltSign (December 2026). GrandSlam answers HTTP 503 to requests whose User-Agent
+-	// doesn't fit the anisette client or has no Darwin version, and to reused connections.
++	// Same headers as AltSign (December 2026): GrandSlam answers HTTP 503 to requests whose User-Agent and
++	// X-MMe-Client-Info don't match the client that generated the anisette data. No Connection header: cpprestsdk
++	// always adds "Connection: Keep-Alive", and every GSA request has its own connection anyway (see gsaClient()).
+ 	std::map<utility::string_t, utility::string_t> headers = {
+ 		{L"Content-Type", L"text/x-xml-plist"},
+ 		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription())},
+ 		{L"Accept", L"text/x-xml-plist"},
+ 		{L"X-Xcode-Version", L"27.0 (27A5218g)"},
+ 		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
+-		{L"Connection", L"close"},
+-		{L"User-Agent", L"akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0"}
++		{L"User-Agent", WideStringFromString(this->authenticationUserAgent())}
+ 	};
+ 
+ 	uri_builder builder(U("/grandslam/GsService2"));
+diff --git a/AltSign/AppleAPI.hpp b/AltSign/AppleAPI.hpp
+index 4db9db2..d29f3d2 100755
+--- a/AltSign/AppleAPI.hpp
++++ b/AltSign/AppleAPI.hpp
+@@ -15,6 +15,9 @@
+ #include <cpprest/http_client.h>
+ #include <cpprest/json.h>
+ 
++#include <functional>
++#include <mutex>
++
+ #include "Account.hpp"
+ #include "AppID.hpp"
+ #include "AppGroup.hpp"
+@@ -38,6 +41,15 @@ public:
+ 		std::string password,
+ 		std::shared_ptr<AnisetteData> anisetteData,
+ 		std::optional<std::function <pplx::task<std::optional<std::string>>(void)>> verificationHandler);
++
++	// The User-Agent sent with GrandSlam requests. It must match the client that generated the anisette data
++	// (anisette v3 servers report it in /v3/client_info). Defaults to akd's user agent. (AltSign authenticationUserAgent)
++	std::string authenticationUserAgent();
++	void setAuthenticationUserAgent(std::optional<std::string> userAgent);
++
++	// Optional. Apple rejects one-time passwords that were already used, so when this is set authentication asks
++	// for fresh anisette data before each step that follows the first sign-in. (AltSign anisetteDataRefreshHandler)
++	void setAnisetteDataRefreshHandler(std::function<std::shared_ptr<AnisetteData>(void)> handler);
+     
+     // Teams
+ 	pplx::task<std::vector<std::shared_ptr<Team>>> FetchTeams(std::shared_ptr<Account> account, std::shared_ptr<AppleAPISession> session);
+@@ -69,6 +81,11 @@ private:
+     AppleAPI();
+     
+     static AppleAPI *instance_;
++
++	std::mutex _authenticationMutex;
++	std::optional<std::string> _authenticationUserAgent;
++	std::function<std::shared_ptr<AnisetteData>(void)> _anisetteDataRefreshHandler;
++	std::shared_ptr<AnisetteData> RefreshAnisetteData(std::shared_ptr<AnisetteData> anisetteData);
+     
+     web::http::client::http_client _servicesClient;
+     web::http::client::http_client servicesClient();
+@@ -105,6 +122,7 @@ private:
+ 		std::string dsid,
+ 		std::string idmsToken,
+ 		std::shared_ptr<AnisetteData> anisetteData,
++		bool isCodeAlreadySent,
+ 		const std::function <pplx::task<std::optional<std::string>>(void)>& verificationHandler);
+ 
+ 	template<typename T>

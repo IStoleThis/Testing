@@ -93,7 +93,7 @@ class PatchedAltServerTests(unittest.TestCase):
 
     def test_previous_patched_release_is_replaced_on_start(self):
         # r1 fixed the iOS 26.4 crash but still got HTTP 503 from Apple's sign-in servers
-        self.assertNotEqual(main.ALTSERVER_RELEASE, "altserver-ldid-1.7.4-r1")
+        self.assertNotIn(main.ALTSERVER_RELEASE, ("altserver-ldid-1.7.4-r1", "altserver-ldid-1.7.4-r2"))
         Path(main.VERSION_JSON_PATH).write_text(json.dumps({
             "AltServer": "altserver-ldid-1.7.4-r1", "AltStore": "2.2.1", "Netmuxd": "v0.4.3",
             "Anisette-Server": "2.2.0", "Script": ""}))
