@@ -262,7 +262,7 @@ def CheckResource():
     DebugPrint(f"RESOURCE_MISSED : {Resource_Missed}")
 
     if not os.path.exists(VERSION_JSON_PATH):
-        print("version.json not exists")
+        print("version.json does not exist")
         latest_version_json: dict = FetchVersion()
         DebugPrint(latest_version_json)
         with open(VERSION_JSON_PATH, "w") as outfile:
@@ -285,7 +285,7 @@ def CheckResource():
     if not IsValidResource(ALTSERVER_PATH) or not AltServerIsCurrent(current_version_json):
         if IsValidResource(ALTSERVER_PATH):
             print(f"Replacing AltServer {current_version_json.get('AltServer', 'unknown')} with {Latest_AltServer_Version}")
-        print(f"Downloading Altserver {Latest_AltServer_Version}")
+        print(f"Downloading AltServer {Latest_AltServer_Version}")
         DebugPrint(Altserver_URL)
         DownloadResource(Altserver_URL, ALTSERVER_PATH)
         current_version_json["AltServer"] = Latest_AltServer_Version
@@ -339,51 +339,52 @@ def CheckUpdate() -> bool:
     with open(VERSION_JSON_PATH, 'r') as openfile:
         json_data = json.load(openfile)
 
-    Current_Script_Version = json_data.get("Script", "")
-    Current_AltServer_Version = json_data.get("AltServer", "")
-    Current_AltStore_Version = json_data.get("AltStore", "")
-    Current_Netmuxd_Version = json_data.get("Netmuxd", "")
-    Current_Anisette_Server_Version = json_data.get("Anisette-Server", "")
+    def outdated(key, latest):
+        current = json_data.get(key, "")
+        if latest and latest != current:
+            print(f"{key} is updatable , current ver : {current} , latest ver : {latest}")
+            return True
+        return False
 
     global Script_Is_Updatable, AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable, Anisette_Server_Is_Updatable
-    # script
-    if Latest_Script_Version and Latest_Script_Version != Current_Script_Version:
-        Script_Is_Updatable = True
-        print(
-            f"Script is updatable , current ver : {Current_Script_Version} , latest ver : {Latest_Script_Version}")
-    # altserver
-    if Latest_AltServer_Version != Current_AltServer_Version:
-        AltServer_Is_Updatable = True
-        print(
-            f"AltServer is updatable , current ver : {Current_AltServer_Version} , latest ver : {Latest_AltServer_Version}")
-    # altstore
-    if Latest_AltStore_Version != Current_AltStore_Version:
-        AltStore_Is_Updatable = True
-        print(
-            f"AltStrore is updatable , current ver : {Current_AltStore_Version} , latest ver : {Latest_AltStore_Version}")
-    # netmuxd
-    if Latest_Netmuxd_Version != Current_Netmuxd_Version:
-        Nermuxd_Is_Updatable = True
-        print(
-            f"Netmuxd is updatable , current ver : {Current_Netmuxd_Version} , latest ver : {Latest_Netmuxd_Version}")
-    # anisette server
-    if Latest_Anisette_Server_Version != Current_Anisette_Server_Version:
-        Anisette_Server_Is_Updatable = True
-        print(
-            f"Anisette-Server is updatable , current ver : {Current_Anisette_Server_Version} , latest ver : {Latest_Anisette_Server_Version}")
+    # Recomputed on every check, so a finished update is not reported again
+    Script_Is_Updatable = outdated("Script", Latest_Script_Version)
+    AltServer_Is_Updatable = outdated("AltServer", Latest_AltServer_Version)
+    AltStore_Is_Updatable = outdated("AltStore", Latest_AltStore_Version)
+    Nermuxd_Is_Updatable = NETMUXD_IS_AVAILABLE and outdated("Netmuxd", Latest_Netmuxd_Version)
+    Anisette_Server_Is_Updatable = outdated("Anisette-Server", Latest_Anisette_Server_Version)
 
     return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable or Anisette_Server_Is_Updatable or Script_Is_Updatable
 
 
-def RemoveOutdatedResource():
-    if AltServer_Is_Updatable:
-        os.remove(ALTSERVER_PATH)
-    if AltStore_Is_Updatable:
-        os.remove(ALTSTORE_PATH)
-    if Anisette_Server_Is_Updatable:
-        os.remove(ANISETTE_SERVER_PATH)
-    if Nermuxd_Is_Updatable and os.path.exists(NETMUXD_PATH):
-        os.remove(NETMUXD_PATH)
+def DownloadUpdates() -> bool:
+    """Downloads every outdated resource now and records it in version.json.
+
+    Returns True when a program that is already running was replaced, which takes effect after a restart.
+    """
+    restart_needed = False
+    for updatable, key, url, path, version in [
+        (AltServer_Is_Updatable, "AltServer", Altserver_URL, ALTSERVER_PATH, Latest_AltServer_Version),
+        (AltStore_Is_Updatable, "AltStore", AltStore_URL, ALTSTORE_PATH, Latest_AltStore_Version),
+        (Nermuxd_Is_Updatable, "Netmuxd", Netmuxd_URL, NETMUXD_PATH, Latest_Netmuxd_Version),
+        (Anisette_Server_Is_Updatable, "Anisette-Server", Anisette_Server_URL, ANISETTE_SERVER_PATH, Latest_Anisette_Server_Version),
+    ]:
+        if not updatable:
+            continue
+        print(f"Downloading {key} {version} ...")
+        try:
+            # Replaces the file in one step, so a running program keeps working until it is restarted
+            DownloadResource(url, path)
+        except (requests.RequestException, ValueError) as error:
+            print(f"{key} update failed, keeping the current one : {error}")
+            continue
+        if path != ALTSTORE_PATH:
+            os.chmod(path, 0o755)
+            restart_needed = True
+        current_version_json[key] = version
+        with open(VERSION_JSON_PATH, "w") as outfile:
+            json.dump(current_version_json, outfile)
+    return restart_needed
 
 
 def DownloadScript():
@@ -405,28 +406,31 @@ def DownloadScript():
 
 
 def Update():
-    if CheckUpdate():
-        answer = getAnswer("Update available, Update now ? (y/n) : ").lower()
-        if answer == 'y':
-            # Remove outdated resource
-            print("Removing outdated resource ...")
-            RemoveOutdatedResource()
-            # Update script
-            if Script_Is_Updatable:
-                print(
-                    f"Downloading the lastest script [{Latest_Script_Version}] from {SCRIPT_REPO} ...")
-                try:
-                    DownloadScript()
-                except (requests.RequestException, UnicodeDecodeError, SyntaxError, ValueError) as error:
-                    print(f"Script update failed, keeping the current main.py : {error}")
-                else:
-                    current_version_json["Script"] = Latest_Script_Version
-                    with open(VERSION_JSON_PATH, "w") as outfile:
-                        json.dump(current_version_json, outfile)
+    if not CheckUpdate():
+        print("All resources and script are up to date :)")
+        return
+    answer = getAnswer("Update available, Update now ? (y/n) : ").lower()
+    if answer != 'y':
+        return
+    restart_needed = DownloadUpdates()
+    # Update script
+    if Script_Is_Updatable:
+        print(
+            f"Downloading the latest script [{Latest_Script_Version}] from {SCRIPT_REPO} ...")
+        try:
+            DownloadScript()
+        except (requests.RequestException, UnicodeDecodeError, SyntaxError, ValueError) as error:
+            print(f"Script update failed, keeping the current main.py : {error}")
+        else:
+            current_version_json["Script"] = Latest_Script_Version
+            with open(VERSION_JSON_PATH, "w") as outfile:
+                json.dump(current_version_json, outfile)
+            restart_needed = True
 
-            print(f"\n\nUpdate done\nYou can find update log in https://github.com/{SCRIPT_REPO}/releases\nScript requires restart to apply updates\nUse `e` option to exit the script\n\n")
+    if restart_needed:
+        print(f"\n\nUpdate done\nYou can find update log in https://github.com/{SCRIPT_REPO}/releases\nRestart the script to use the updated programs\nUse `e` option to exit the script\n\n")
     else:
-        print("All resources and script are up to dated :)")
+        print("\nUpdate done\n")
 
 
 def LogPath(name):
@@ -768,7 +772,7 @@ def main():
                     netmuxd.switchWiFi()
                     altserverdaemon.restart()
             else:
-                print(f"Netmuxd is not support arch : {ARCH}")
+                print(f"Netmuxd does not support arch : {ARCH}")
 
         elif option == 't':
             if Netmuxd_is_on:
@@ -804,10 +808,10 @@ ScriptUsage: [OPTION]
 OPTIONS
     i, --Install AltStore or ipa files
         Install AltStore or ipa files to your device
-    w, --Switch to wifi Daemode mode (Default using it after launch)
-        Switch and restart to wifi Daemode mode to refresh apps or AltStore
-    t, --Switch to usb tethered Daemode mode
-        Switch and restart to usb tethered Daemode mode to refresh apps or AltStore
+    w, --Switch to wifi daemon mode (Default using it after launch)
+        Switch and restart to wifi daemon mode to refresh apps or AltStore
+    t, --Switch to usb tethered daemon mode
+        Switch and restart to usb tethered daemon mode to refresh apps or AltStore
     e, --Exit
         Exit script
     h, --Help
