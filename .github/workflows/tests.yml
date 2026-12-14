@@ -1,0 +1,40 @@
+name: Tests
+
+# Runs the unit tests for main.py on every pull request and on pushes to rewrite.
+
+on:
+  push:
+    branches: [rewrite]
+    paths:
+      - "**.py"
+      - ".github/workflows/tests.yml"
+  pull_request:
+    paths:
+      - "**.py"
+      - ".github/workflows/tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is the oldest Python in the Linux distributions people run this on (Ubuntu 22.04)
+        python: ["3.10", "3.13"]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      # cryptography only makes the test certificates for the Wi-Fi sync tests
+      - name: Install test dependencies
+        run: python -m pip install requests cryptography
+
+      - name: Run the tests
+        run: python -m unittest discover -p 'test_*.py' -v

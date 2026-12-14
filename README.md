@@ -43,7 +43,9 @@ separate requirements (see Anisette data below).
 
 `python3 main.py`
 
-You only need the `curl` command once. Each time it starts, `main.py` checks this repository for a newer version of itself, installs it and restarts (the previous version is kept as `main.py.old`). It skips this when run from a git clone, where `git pull` updates it, or when `ALTSERVER_SCRIPT_NO_UPDATE=1` is set, for example while you edit `main.py`.
+You only need the `curl` command once. Each time it starts, `main.py` checks this repository for a newer version of itself, installs it and restarts (the previous version is kept as `main.py.old`). It skips this when run from a git clone, where `git pull` updates it, or when `ALTSERVER_SCRIPT_NO_UPDATE=1` is set, for example while you edit `main.py`. Newer versions of AltServer, AltStore and netmuxd are also downloaded at start, before anything runs. The `u` option installs every update without asking and restarts the script when it needs to.
+
+`i` installs AltStore. With one phone connected it installs to that phone right away; with several it asks which one. `f` asks for the path of an `.ipa` file and installs that instead.
 
 **Known issues**
 
@@ -57,7 +59,9 @@ To see why an app closes on launch, run `idevicesyslog | grep -iE "altstore|amfi
 
 **If WiFi refreshing is not working**
 
-Check the two services, if they aren't up and running, then these commands down below will start them
+A phone only announces itself on the network, which Wi-Fi mode needs, once Wi-Fi sync is on (Finder and iTunes call it "Show this iPhone when on Wi-Fi"). Plug the phone in, unlock it and press `w`: the script turns Wi-Fi sync on over USB, switches to Wi-Fi mode and waits up to 15 seconds for the phone to show up over Wi-Fi. Installing with `i` or `f` over USB turns it on as well. Once it says "Found … over Wi-Fi", you can unplug the phone; `p` shows how each phone is connected. If the phone never shows up, check that the network lets devices see each other (guest networks and some mesh routers don't) and that no firewall blocks mDNS (UDP port 5353).
+
+AltStore finds AltServer through Avahi. Check the two services, if they aren't up and running, then these commands down below will start them
 
 `avahi-daemon.service` and `avahi-daemon.socket`
 
