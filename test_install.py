@@ -45,14 +45,14 @@ class InstallCommandTests(QuietTestCase):
             ipa.parent.mkdir()
             ipa.write_bytes(b"PK")
             manager = main.InstallationManager()
-            answers = iter(["n", "'~/My Apps/Delta.ipa' "])
+            answers = iter(["'~/My Apps/Delta.ipa' "])
             with patch.dict(os.environ, {"HOME": home}), patch.object(main, "getAnswer", lambda _: next(answers)):
                 manager.selectFile()
             self.assertEqual(manager.filePath, str(ipa))
 
     def test_missing_file_is_rejected_before_signing_in(self):
         manager = main.InstallationManager()
-        answers = iter(["n", "/does/not/exist.ipa"])
+        answers = iter(["/does/not/exist.ipa"])
         with patch.object(main, "getAnswer", lambda _: next(answers)):
             manager.selectFile()
         self.assertIsNone(manager.filePath)

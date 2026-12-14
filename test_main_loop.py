@@ -1,0 +1,107 @@
+import io
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from unittest.mock import Mock, patch
+
+import main
+
+
+class MainLoopTests(unittest.TestCase):
+    """The menu: i and f install without a y/n question, u restarts by itself, updates at start are installed."""
+
+    def run_main(self, answers, devices=None, update_available=False, update_result=False):
+        self.events = []
+        self.prompts = []
+        answers = iter(answers)
+
+        def answer(prompt):
+            self.prompts.append(prompt)
+            return next(answers)
+
+        devices = devices if devices is not None else [main.iDevice("iPhone", "UDID1")]
+        self.daemon = Mock(kill=Mock(side_effect=lambda: self.events.append("kill AltServer")))
+        self.installer_runs = []
+        self.wifi_sync = Mock(return_value={"UDID1": "on"})
+        output = io.StringIO()
+        with ExitStack() as stack:
+            for name, value in {
+                "CheckNetworkConnection": Mock(return_value=True),
+                "SelfUpdate": Mock(),
+                "CheckResource": Mock(),
+                "CheckUpdate": Mock(return_value=update_available),
+                "DownloadUpdates": Mock(side_effect=lambda: self.events.append("download") or False),
+                "getSUDO": Mock(),
+                "AnisetteBridge": Mock(),
+                "AnisetteV3": Mock(),
+                "AnisetteV3Servers": Mock(),
+                "Netmuxd": Mock(side_effect=lambda: self.events.append("start netmuxd") or Mock()),
+                "AltServerDaemon": Mock(return_value=self.daemon),
+                "getAnswer": answer,
+                "getSecret": Mock(return_value="hunter2"),
+                "EnableWifiSync": self.wifi_sync,
+                "Update": Mock(return_value=update_result),
+                "RestartScript": Mock(side_effect=lambda: self.events.append("restart") or (_ for _ in ()).throw(SystemExit)),
+            }.items():
+                stack.enter_context(patch.object(main, name, value))
+            stack.enter_context(patch.object(main.atexit, "register"))
+            stack.enter_context(patch.object(main.signal, "signal"))
+            stack.enter_context(patch.object(main.DeviceManager, "getDevices", return_value=devices))
+            stack.enter_context(patch.object(main.InstallationManager, "confirmCompatibility", return_value=True))
+            stack.enter_context(patch.object(main.InstallationManager, "run",
+                                             lambda manager: self.installer_runs.append(manager.filePath)))
+            stack.enter_context(redirect_stdout(output))
+            try:
+                main.main()
+            except SystemExit:
+                pass
+        return output.getvalue()
+
+    def test_i_installs_altstore_without_asking_which_file_or_phone(self):
+        output = self.run_main(["i", "me@example.com", "e"])
+        self.assertEqual(self.installer_runs, [main.ALTSTORE_PATH])
+        self.assertIn("Installing to iPhone (UDID1)", output)
+        self.assertFalse([prompt for prompt in self.prompts if "y/n" in prompt or "index" in prompt], self.prompts)
+
+    def test_i_asks_which_phone_when_there_are_several(self):
+        devices = [main.iDevice("iPhone", "UDID1"), main.iDevice("iPad", "UDID2")]
+        self.run_main(["i", "1", "me@example.com", "e"], devices=devices)
+        self.assertEqual(self.installer_runs, [main.ALTSTORE_PATH])
+        self.assertTrue(any("index" in prompt for prompt in self.prompts))
+
+    def test_f_installs_the_file_entered(self):
+        with patch.object(main.os.path, "isfile", return_value=True):
+            self.run_main(["f", "/home/me/Delta.ipa", "me@example.com", "e"])
+        self.assertEqual(self.installer_runs, ["/home/me/Delta.ipa"])
+
+    def test_f_with_a_missing_file_does_not_sign_in(self):
+        self.run_main(["f", "/does/not/exist.ipa", "e"])
+        self.assertEqual(self.installer_runs, [])
+        self.assertFalse([prompt for prompt in self.prompts if "Apple ID" in prompt])
+
+    def test_installing_over_usb_turns_on_wifi_sync(self):
+        self.run_main(["i", "me@example.com", "e"])
+        self.wifi_sync.assert_called_once_with(["UDID1"])
+
+    def test_installing_over_wifi_leaves_wifi_sync_alone(self):
+        self.run_main(["i", "me@example.com", "e"], devices=[main.iDevice("iPhone", "UDID1", network=True)])
+        self.wifi_sync.assert_not_called()
+
+    def test_u_stops_the_background_programs_and_restarts(self):
+        self.run_main(["u"], update_result=True)
+        self.assertEqual(self.events[-2:], ["kill AltServer", "restart"])
+
+    def test_u_without_anything_to_restart_for(self):
+        self.run_main(["u", "e"], update_result=False)
+        self.assertNotIn("restart", self.events)
+
+    def test_updates_found_at_start_are_installed_before_anything_runs(self):
+        self.run_main(["e"], update_available=True)
+        self.assertEqual(self.events[:2], ["download", "start netmuxd"])
+
+    def test_nothing_is_downloaded_when_everything_is_current(self):
+        self.run_main(["e"], update_available=False)
+        self.assertNotIn("download", self.events)
+
+
+if __name__ == "__main__":
+    unittest.main()

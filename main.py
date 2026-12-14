@@ -14,6 +14,7 @@ import requests
 import subprocess
 import io
 import tarfile
+import tempfile
 import base64
 import hashlib
 import plistlib
@@ -116,6 +117,14 @@ IOS_SIGNATURE_REJECTED = (26, 4)
 
 # How long to keep looking when no device is found
 DEVICE_WAIT = 3
+
+# usbmuxd (USB tethered mode) and netmuxd (Wi-Fi mode) both serve this socket
+USBMUXD_SOCKET_PATH = "/var/run/usbmuxd"
+# lockdownd on the phone, and the lockdown domain that holds the Wi-Fi sync setting
+LOCKDOWN_PORT = 62078
+WIRELESS_LOCKDOWN_DOMAIN = "com.apple.mobile.wireless_lockdown"
+# How long w waits for a plugged-in phone to show up over Wi-Fi
+WIFI_DISCOVERY_WAIT = 15
 
 # ARCH
 ARCH = platform.machine()
@@ -511,12 +520,19 @@ def SelfUpdate():
     BackUpScript()
     InstallScript(source)
     print(f"Updated, restarting with the new version (the previous one is saved as {os.path.basename(SCRIPT_PATH)}.old)\n")
+    RestartScript()
+
+
+def RestartScript():
+    """Starts this script again in place of the running one. Stop the background programs first."""
     sys.stdout.flush()
+    # Set just before restarting, so the new version doesn't look for an update again right away
     os.environ["ALTSERVER_SCRIPT_UPDATED"] = "1"
     os.execv(sys.executable, [sys.executable, SCRIPT_PATH] + sys.argv[1:])
 
 
-def Update():
+def Update() -> bool:
+    """The `u` option: installs every update without asking. Returns True when the script must restart to use them."""
     resources_outdated = CheckUpdate()
     script_source = None
     try:
@@ -528,10 +544,7 @@ def Update():
         print(f"Could not check for script updates : {error}")
     if not resources_outdated and script_source is None:
         print("All resources and script are up to date :)")
-        return
-    answer = getAnswer("Update available, Update now ? (y/n) : ").lower()
-    if answer != 'y':
-        return
+        return False
     restart_needed = DownloadUpdates()
     if script_source is not None:
         print(f"Updating {os.path.basename(SCRIPT_PATH)} from {SCRIPT_REPO} ...")
@@ -540,9 +553,10 @@ def Update():
         restart_needed = True
 
     if restart_needed:
-        print("\n\nUpdate done\nRestart the script to use the updated programs\nUse `e` option to exit the script\n\n")
+        print("\nUpdate done, restarting to use the new version ...\n")
     else:
         print("\nUpdate done\n")
+    return restart_needed
 
 
 def LogPath(name):
@@ -1091,16 +1105,37 @@ def SwitchToWiFi(netmuxd, altserverdaemon):
     if not NETMUXD_IS_AVAILABLE:
         print(f"Wi-Fi mode needs netmuxd, which is not available for {ARCH}. Staying in USB tethered mode")
         return
+    # Phones plugged in now get Wi-Fi sync turned on, which they need to be found over Wi-Fi
+    results = EnableWifiSync()
+    names = {udid: DeviceValue(udid, False, "DeviceName") or udid for udid in results}
+    ReportWifiSync(results, names)
     if Netmuxd_is_on:
         print("Already in Wi-Fi mode")
-        return
-    print("Switching from USB tethered mode to Wi-Fi mode ...")
-    netmuxd.switchWiFi()
-    altserverdaemon.restart()
-    if WaitForProcess("netmuxd"):
-        print("Now in Wi-Fi mode")
     else:
-        print(f"Switched to Wi-Fi mode, but netmuxd is not running. See {LogPath('netmuxd.log')}")
+        print("Switching from USB tethered mode to Wi-Fi mode ...")
+        netmuxd.switchWiFi()
+        altserverdaemon.restart()
+        if not WaitForProcess("netmuxd"):
+            print(f"Switched to Wi-Fi mode, but netmuxd is not running. See {LogPath('netmuxd.log')}")
+            return
+        print("Now in Wi-Fi mode")
+    if not results:
+        print("No phone is plugged in. To set up a phone for Wi-Fi mode, plug it in once and press w again")
+        return
+    ready = [udid for udid, result in results.items() if result in ("on", "turned on")]
+    if not ready:
+        return
+    print(f"Looking for {', '.join(names[udid] for udid in ready)} over Wi-Fi ...")
+    found = WaitForWifiDevices(ready)
+    for udid in ready:
+        if udid in found:
+            print(f"Found {names[udid]} over Wi-Fi. You can unplug it: AltStore can refresh it over Wi-Fi while this "
+                  "script runs")
+        else:
+            print(f"{names[udid]} has not shown up over Wi-Fi yet. Keep it unlocked and on the same Wi-Fi network,\n"
+                  "unplug it and press p in a minute to check. If it never shows up, the network may keep devices from\n"
+                  "seeing each other (guest networks and some mesh routers do), or a firewall may block mDNS\n"
+                  f"(UDP port 5353). Details are in {LogPath('netmuxd.log')}")
 
 
 def SwitchToTether(netmuxd, altserverdaemon):
@@ -1163,6 +1198,212 @@ def DeviceValue(udid, network, key) -> str:
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
+class MuxError(Exception):
+    pass
+
+
+class LockdownError(Exception):
+    pass
+
+
+def ReadExactly(sock, size) -> bytes:
+    data = b""
+    while len(data) < size:
+        chunk = sock.recv(size - len(data))
+        if not chunk:
+            raise MuxError("the connection was closed")
+        data += chunk
+    return data
+
+
+class Muxer:
+    """A client for the usbmuxd protocol (plist messages), which usbmuxd and netmuxd both serve on one socket."""
+
+    def __init__(self, path=None, timeout=10):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(timeout)
+        try:
+            self.sock.connect(path or USBMUXD_SOCKET_PATH)
+        except OSError:
+            self.sock.close()
+            raise
+        self.tag = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.sock.close()
+
+    def request(self, message_type, **fields) -> dict:
+        self.tag += 1
+        payload = plistlib.dumps({"MessageType": message_type, "ProgName": "AltServer-Linux-PyScript",
+                                  "ClientVersionString": "AltServer-Linux-PyScript", "kLibUSBMuxVersion": 3, **fields})
+        # Header: length, version 1 (plist), message 8 (plist), tag
+        self.sock.sendall(struct.pack("<IIII", 16 + len(payload), 1, 8, self.tag) + payload)
+        length = struct.unpack("<IIII", ReadExactly(self.sock, 16))[0]
+        return plistlib.loads(ReadExactly(self.sock, length - 16))
+
+    def usbDevices(self) -> list:
+        """(DeviceID, UDID) of every phone connected over USB."""
+        devices = []
+        for device in self.request("ListDevices").get("DeviceList", []):
+            properties = device.get("Properties", {})
+            if properties.get("ConnectionType") == "USB" and properties.get("SerialNumber"):
+                devices.append((device.get("DeviceID", properties.get("DeviceID")), properties["SerialNumber"]))
+        return devices
+
+    def pairRecord(self, udid) -> dict:
+        answer = self.request("ReadPairRecord", PairRecordID=udid)
+        if "PairRecordData" not in answer:
+            raise MuxError("this computer has no pairing record for the phone (trust the computer on the phone first)")
+        return plistlib.loads(answer["PairRecordData"])
+
+    def connect(self, device_id, port):
+        """Connects to a port on the phone. Afterwards this socket is a stream to that port."""
+        answer = self.request("Connect", DeviceID=device_id, PortNumber=socket.htons(port))
+        if answer.get("Number") != 0:
+            raise MuxError(f"could not connect to the phone (usbmuxd result {answer.get('Number')})")
+        return self.sock
+
+
+class Lockdown:
+    """Just enough of lockdownd's protocol to read and set values, with this computer's pairing record."""
+
+    LABEL = "AltServer-Linux-PyScript"
+
+    def __init__(self, sock, pair_record):
+        self.sock = sock
+        if self.request("QueryType").get("Type") != "com.apple.mobile.lockdown":
+            raise LockdownError("the phone did not answer like lockdownd")
+        session = {"HostID": pair_record["HostID"]}
+        if pair_record.get("SystemBUID"):
+            session["SystemBUID"] = pair_record["SystemBUID"]
+        answer = self.request("StartSession", **session)
+        if "Error" in answer:
+            # InvalidHostID: the phone no longer trusts this computer's pairing record
+            raise LockdownError(answer["Error"])
+        self.session_id = answer.get("SessionID")
+        if answer.get("EnableSessionSSL"):
+            self.startTLS(pair_record)
+
+    def request(self, name, **fields) -> dict:
+        message = plistlib.dumps({"Label": self.LABEL, "Request": name, **fields})
+        self.sock.sendall(struct.pack(">I", len(message)) + message)
+        length = struct.unpack(">I", ReadExactly(self.sock, 4))[0]
+        return plistlib.loads(ReadExactly(self.sock, length))
+
+    def startTLS(self, pair_record):
+        # lockdownd authenticates this computer by the client certificate from the pairing record, and presents a
+        # certificate of its own that no CA signed
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        try:
+            context.set_ciphers("ALL:!aNULL:!eNULL:@SECLEVEL=0")
+        except ssl.SSLError:
+            pass
+        context.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "host.pem")
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as output:
+                output.write(pair_record["HostCertificate"].rstrip(b"\n") + b"\n" + pair_record["HostPrivateKey"])
+            context.load_cert_chain(path)
+        self.sock = context.wrap_socket(self.sock)
+
+    def getValue(self, domain, key):
+        return self.request("GetValue", Domain=domain, Key=key).get("Value")
+
+    def setValue(self, domain, key, value):
+        answer = self.request("SetValue", Domain=domain, Key=key, Value=value)
+        if "Error" in answer:
+            raise LockdownError(answer["Error"])
+
+    def close(self):
+        try:
+            if self.session_id:
+                self.request("StopSession", SessionID=self.session_id)
+        except (OSError, MuxError, ValueError):
+            pass
+        self.sock.close()
+
+
+def EnableWifiSync(udids=None) -> dict:
+    """Turns on Wi-Fi sync on the phones connected over USB (all of them, or those in udids).
+
+    A phone only announces itself on the network, which Wi-Fi mode needs, once Wi-Fi sync is on. Finder and iTunes
+    turn it on with "Show this iPhone when on Wi-Fi"; Linux has nothing that does, so this sets the same lockdown value
+    with this computer's pairing record. Returns {UDID: "on", "turned on" or an error message}.
+    """
+    results = {}
+    try:
+        with Muxer() as mux:
+            devices = mux.usbDevices()
+    except (OSError, MuxError, ValueError) as error:
+        DebugPrint(f"Could not list devices for Wi-Fi sync : {error}")
+        return results
+    for device_id, udid in devices:
+        if udids is not None and udid not in udids:
+            continue
+        try:
+            with Muxer() as mux:
+                pair_record = mux.pairRecord(udid)
+            with Muxer() as mux:
+                lockdown = Lockdown(mux.connect(device_id, LOCKDOWN_PORT), pair_record)
+                try:
+                    if lockdown.getValue(WIRELESS_LOCKDOWN_DOMAIN, "EnableWifiConnections") is True:
+                        results[udid] = "on"
+                    else:
+                        lockdown.setValue(WIRELESS_LOCKDOWN_DOMAIN, "EnableWifiConnections", True)
+                        results[udid] = "turned on"
+                finally:
+                    lockdown.close()
+        except LockdownError as error:
+            if str(error) == "InvalidHostID":
+                results[udid] = ("the phone no longer trusts this computer: unplug it, plug it back in, tap Trust "
+                                 "and try again")
+            else:
+                results[udid] = f"could not turn on Wi-Fi sync ({error})"
+        except (OSError, MuxError, ValueError, KeyError, ssl.SSLError) as error:
+            results[udid] = f"could not turn on Wi-Fi sync ({error or type(error).__name__})"
+    return results
+
+
+def WaitForWifiDevices(udids, timeout=WIFI_DISCOVERY_WAIT) -> set:
+    """The UDIDs among udids that the muxer lists as connected over the network, waiting up to timeout seconds."""
+    def key(udid):
+        return str(udid).replace("-", "").upper()
+    wanted = {key(udid): udid for udid in udids}
+    found = set()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with Muxer() as mux:
+                for device in mux.request("ListDevices").get("DeviceList", []):
+                    properties = device.get("Properties", {})
+                    udid = wanted.get(key(properties.get("SerialNumber", "")))
+                    if udid and properties.get("ConnectionType") == "Network":
+                        found.add(udid)
+        except (OSError, MuxError, ValueError) as error:
+            DebugPrint(f"Could not list devices : {error}")
+        if len(found) == len(wanted) or time.monotonic() >= deadline:
+            return found
+        time.sleep(1)
+
+
+def ReportWifiSync(results, names=None, quiet_when_on=False):
+    names = names or {}
+    for udid, result in results.items():
+        name = names.get(udid) or DeviceValue(udid, False, "DeviceName") or udid
+        if result == "turned on":
+            print(f"Turned on Wi-Fi sync on {name}, so Wi-Fi mode can find it when it is on the same network")
+        elif result == "on":
+            if not quiet_when_on:
+                print(f"Wi-Fi sync is on for {name}")
+        else:
+            print(f"{name} : {result}. Wi-Fi mode may not find it")
+
+
 class iDevice:
     def __init__(self, name, UDID, network=False):
         self.name = name
@@ -1199,9 +1440,15 @@ class DeviceManager:
         if not found:
             mode = "Wi-Fi" if Netmuxd_is_on else "USB tethered"
             muxer = "netmuxd" if Netmuxd_is_on else "usbmuxd"
-            print(f"No devices found ({mode} mode)\n"
-                  "Unlock the phone and check that it shows up in `lsusb`. If you just switched modes, unplug it and\n"
-                  f"plug it back in. Details are in {LogPath(muxer + '.log')}")
+            print(f"No devices found ({mode} mode)")
+            if Netmuxd_is_on:
+                print("Over Wi-Fi the phone has to be unlocked, on the same network as this computer and have Wi-Fi\n"
+                      "sync turned on: plug it in once and press w, and the script turns Wi-Fi sync on. Plugged in,\n"
+                      "check that it shows up in `lsusb`.")
+            else:
+                print("Unlock the phone and check that it shows up in `lsusb`. If you just switched modes, unplug it and\n"
+                      "plug it back in.")
+            print(f"Details are in {LogPath(muxer + '.log')}")
         for udid, network in found:
             name = DeviceValue(udid, network, "DeviceName") or "Unknown device"
             self.devices.append(iDevice(name=name, UDID=udid, network=network))
@@ -1216,6 +1463,11 @@ class InstallationManager:
         self.filePath = None
 
     def selectDevice(self, devices: list[iDevice]):
+        if len(devices) == 1:
+            self.selectedDevice = devices[0]
+            connection = " over Wi-Fi" if devices[0].network else ""
+            print(f"Installing to {devices[0].name} ({devices[0].UDID}){connection}")
+            return
         for i in range(len(devices)):
             connection = " (Wi-Fi)" if devices[i].network else ""
             print(f"[{i}] : {devices[i].name} , {devices[i].UDID}{connection}")
@@ -1235,21 +1487,17 @@ class InstallationManager:
         self.password = pd
 
     def selectFile(self):
-        answer = getAnswer(
-            "Do you want to install AltStore ? (y/n) [n for select your own iPA] : ").lower()
-        if answer == 'n':
-            # Terminals add quotes when a file is dragged in, and ~ is not expanded without a shell
-            filePath = os.path.expanduser(getAnswer("Enter the path of the file : ").strip().strip("'\""))
-            if filePath == "":
-                self.filePath = None
-                print("No file path entered")
-            elif not os.path.isfile(filePath):
-                self.filePath = None
-                print(f"File not found : {filePath}")
-            else:
-                self.filePath = os.path.abspath(filePath)
+        """For the f option: asks for the .ipa file to install."""
+        # Terminals add quotes when a file is dragged in, and ~ is not expanded without a shell
+        filePath = os.path.expanduser(getAnswer("Enter the path of the .ipa file : ").strip().strip("'\""))
+        if filePath == "":
+            self.filePath = None
+            print("No file path entered")
+        elif not os.path.isfile(filePath):
+            self.filePath = None
+            print(f"File not found : {filePath}")
         else:
-            self.filePath = ALTSTORE_PATH
+            self.filePath = os.path.abspath(filePath)
 
     def confirmCompatibility(self) -> bool:
         device = self.selectedDevice
@@ -1294,7 +1542,9 @@ def main():
     SelfUpdate()
     CheckResource()
     try:
-        CheckUpdate()
+        # Nothing runs in the background yet, so updates are used right away without a restart
+        if CheckUpdate():
+            DownloadUpdates()
     except (requests.RequestException, RuntimeError, KeyError, ValueError) as error:
         print(f"Skipping update check : {error}")
     if NETMUXD_IS_AVAILABLE:
@@ -1327,18 +1577,26 @@ def main():
     while True:
         option = getAnswer("Enter OPTION to continue : ").lower()
 
-        if option == 'i':
+        if option in ('i', 'f'):
+            if option == 'f':
+                installaion_manager.selectFile()
+                if installaion_manager.filePath == None:
+                    continue
+            else:
+                installaion_manager.filePath = ALTSTORE_PATH
             devices = device_manager.getDevices()
             if len(devices) == 0:
                 continue
             installaion_manager.selectDevice(devices=devices)
             if installaion_manager.selectedDevice == None:
                 continue
+            if not installaion_manager.selectedDevice.network:
+                # So the phone can be refreshed over Wi-Fi later
+                ReportWifiSync(EnableWifiSync([installaion_manager.selectedDevice.UDID]),
+                               {installaion_manager.selectedDevice.UDID: installaion_manager.selectedDevice.name},
+                               quiet_when_on=True)
             installaion_manager.getAccount()
             installaion_manager.getPassword()
-            installaion_manager.selectFile()
-            if installaion_manager.filePath == None:
-                continue
             if not installaion_manager.confirmCompatibility():
                 continue
             DebugPrint(installaion_manager.getInfo())
@@ -1360,10 +1618,12 @@ def main():
         elif option == 'p':
             devices = device_manager.getDevices()
             for d in devices:
-                print(f"{d.name} , {d.UDID}")
+                print(f"{d.name} , {d.UDID} , {'Wi-Fi' if d.network else 'USB'}")
 
         elif option == 'u':
-            Update()
+            if Update():
+                stopAll()
+                RestartScript()
 
         else:
             print("Invalid option")
@@ -1377,10 +1637,13 @@ HELP_MSG = """
 ScriptUsage: [OPTION]
 
 OPTIONS
-    i, --Install AltStore or ipa files
-        Install AltStore or ipa files to your device
+    i, --Install AltStore
+        Install AltStore to your device
+    f, --Install an ipa file
+        Install an ipa file of your choice to your device
     w, --Switch to wifi daemon mode (Default using it after launch)
-        Switch and restart to wifi daemon mode to refresh apps or AltStore
+        Switch and restart to wifi daemon mode to refresh apps or AltStore. A phone that is plugged in gets
+        Wi-Fi sync turned on, which it needs to be found over Wi-Fi
     t, --Switch to usb tethered daemon mode
         Switch and restart to usb tethered daemon mode to refresh apps or AltStore
     e, --Exit
@@ -1390,7 +1653,7 @@ OPTIONS
     p, --Pair
         Show paired devices
     u, --Update
-        Update AltServer, AltStore, netmuxd and this script
+        Update AltServer, AltStore, netmuxd and this script, and restart it
 
 Logs of the background processes are in the logs folder next to main.py
 

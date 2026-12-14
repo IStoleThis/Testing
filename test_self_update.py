@@ -109,19 +109,26 @@ class SelfUpdateTests(unittest.TestCase):
             main.SelfUpdate()
         get.assert_not_called()
 
-    def test_u_option_updates_the_script_without_restarting_the_running_one(self):
+    def test_u_option_installs_the_script_without_asking_and_asks_for_a_restart(self):
         with self.serve(NEW), patch.object(main, "CheckUpdate", return_value=False), \
-                patch.object(main, "getAnswer", return_value="y"), patch.object(main, "DownloadUpdates", return_value=False):
-            main.Update()
+                patch.object(main, "getAnswer") as answer, patch.object(main, "DownloadUpdates", return_value=False):
+            self.assertTrue(main.Update())
+        answer.assert_not_called()
         self.assertEqual(self.script.read_bytes(), NEW)
         self.assertEqual((self.root / "main.py.old").read_bytes(), OLD)
+        # The main loop stops the background programs first, then restarts
         self.execv.assert_not_called()
-        self.assertIn("Restart the script", self.output.getvalue())
+        self.assertIn("restarting to use the new version", self.output.getvalue())
+
+    def test_restart_starts_this_script_again_without_checking_again(self):
+        main.RestartScript()
+        self.execv.assert_called_once_with(sys.executable, [sys.executable, str(self.script)] + sys.argv[1:])
+        self.assertEqual(os.environ.get("ALTSERVER_SCRIPT_UPDATED"), "1")
 
     def test_u_option_when_everything_is_current(self):
         with self.serve(OLD), patch.object(main, "CheckUpdate", return_value=False), \
                 patch.object(main, "getAnswer") as answer:
-            main.Update()
+            self.assertFalse(main.Update())
         answer.assert_not_called()
         self.assertIn("up to date", self.output.getvalue())
 

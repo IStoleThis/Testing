@@ -87,10 +87,22 @@ class UpdateOptionTests(unittest.TestCase):
                 patch.object(main, "Altserver_URL", "https://example.invalid/AltServer-x86_64"), \
                 patch.object(main, "Latest_AltStore_Version", "2.3"), \
                 patch.object(main.requests, "get", return_value=Mock(content=b"\x7fELFnew")):
-            main.Update()
+            self.assertTrue(main.Update())
         self.assertEqual((self.root / "AltServer").stat().st_mode & 0o777, 0o755)
         self.assertEqual(self.stored()["AltServer"], "r2")
-        self.assertIn("Restart the script", self.output.getvalue())
+        self.assertIn("restarting to use the new version", self.output.getvalue())
+
+    def test_new_altstore_alone_needs_no_restart(self):
+        with patch.object(main.requests, "get", return_value=Mock(content=b"PKnew")):
+            self.assertFalse(main.Update())
+        self.assertEqual(self.stored()["AltStore"], "2.3.4")
+        self.assertIn("Update done", self.output.getvalue())
+
+    def test_u_never_asks(self):
+        with patch.object(main, "getAnswer") as answer, \
+                patch.object(main.requests, "get", return_value=Mock(content=b"PKnew")):
+            main.Update()
+        answer.assert_not_called()
 
 
 if __name__ == "__main__":

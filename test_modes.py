@@ -9,14 +9,45 @@ import main
 class ModeSwitchTests(unittest.TestCase):
     """Messages for the w (Wi-Fi) and t (USB tethered) options."""
 
-    def switch(self, function, wifi_on, running=("123",), available=True):
+    def switch(self, function, wifi_on, running=("123",), available=True, wifi_sync=None, found=()):
         netmuxd, daemon = Mock(), Mock()
         output = io.StringIO()
+        self.wait = Mock(return_value=set(found))
         with patch.object(main, "Netmuxd_is_on", wifi_on), patch.object(main, "NETMUXD_IS_AVAILABLE", available), \
                 patch.object(main, "PIDsOf", return_value=list(running)), patch.object(main.time, "sleep"), \
-                redirect_stdout(output):
+                patch.object(main, "EnableWifiSync", return_value=dict(wifi_sync or {})), \
+                patch.object(main, "DeviceValue", return_value="iPhone"), \
+                patch.object(main, "WaitForWifiDevices", self.wait), redirect_stdout(output):
             function(netmuxd, daemon)
         return output.getvalue(), netmuxd, daemon
+
+    def test_w_turns_on_wifi_sync_and_finds_the_phone_over_wifi(self):
+        output, netmuxd, _ = self.switch(main.SwitchToWiFi, wifi_on=False, wifi_sync={"UDID1": "turned on"},
+                                         found={"UDID1"})
+        self.assertIn("Turned on Wi-Fi sync on iPhone", output)
+        self.assertIn("Now in Wi-Fi mode", output)
+        self.assertIn("Found iPhone over Wi-Fi. You can unplug it", output)
+        self.wait.assert_called_once_with(["UDID1"])
+        netmuxd.switchWiFi.assert_called_once()
+
+    def test_w_in_wifi_mode_with_a_phone_that_does_not_show_up(self):
+        output, netmuxd, _ = self.switch(main.SwitchToWiFi, wifi_on=True, wifi_sync={"UDID1": "on"})
+        self.assertIn("Wi-Fi sync is on for iPhone", output)
+        self.assertIn("Already in Wi-Fi mode", output)
+        self.assertIn("has not shown up over Wi-Fi yet", output)
+        self.assertIn("UDP port 5353", output)
+        netmuxd.switchWiFi.assert_not_called()
+
+    def test_w_without_a_phone_plugged_in(self):
+        output, _, _ = self.switch(main.SwitchToWiFi, wifi_on=True)
+        self.assertIn("plug it in once and press w again", output)
+        self.wait.assert_not_called()
+
+    def test_w_does_not_wait_for_a_phone_it_could_not_set_up(self):
+        output, _, _ = self.switch(main.SwitchToWiFi, wifi_on=True,
+                                   wifi_sync={"UDID1": "the phone no longer trusts this computer: unplug it"})
+        self.assertIn("no longer trusts this computer", output)
+        self.wait.assert_not_called()
 
     def test_w_when_already_in_wifi_mode(self):
         output, netmuxd, daemon = self.switch(main.SwitchToWiFi, wifi_on=True)
