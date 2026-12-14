@@ -29,6 +29,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check installer Python syntax
+        run: python3 -m py_compile main.py
+
       - name: Fetch and patch AltServer-Linux
         run: bash altserver/prepare.sh "$RUNNER_TEMP/AltServer-Linux"
 
