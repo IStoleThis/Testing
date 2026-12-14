@@ -56,12 +56,19 @@ PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 # anisette v3 server that runs on a Mac and serves it to AltServer on 127.0.0.1, in the format AltServer-Linux reads.
 # A v3 server never gets your Apple ID, password or verification codes: it sees your IP address, a random identity
 # this script makes once (ANISETTE_STATE_PATH) and provisioning data. The servers are tried in order.
+# Some public servers still advertise a macOS 10.12.6 client profile. Apple has been returning HTTP 503 for that
+# stale profile, so the client replaces that exact legacy profile with a tested, internally matched modern profile.
+# Set both ALTSERVER_ANISETTE_CLIENT_INFO and ALTSERVER_ANISETTE_USER_AGENT together to supply your own matched pair.
 # Set ALTSERVER_ANISETTE_V3_SERVER to use your own server instead.
 ANISETTE_V3_SERVERS = ("https://mac-ani.jkcoxson.com", "https://new.ani.sidestore.io", "https://ani3.stikstore.app")
 ANISETTE_HOST = "127.0.0.1"
 # (connect, read) timeouts for anisette servers and Apple's provisioning service. AltServer waits 30 seconds for
 # anisette data, so one server that is down must not use all of it.
 ANISETTE_TIMEOUT = (8, 20)
+# Matched profile verified in the November 2026 iloader sign-in report. Used only when a server returns the exact
+# legacy 10.12.6/CFNetwork 811.5.4 pair; otherwise the server's current profile is preserved.
+ANISETTE_MODERN_CLIENT_INFO = "<MacBookAir10,1> <Mac OS X;27.3;26C5035r> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+ANISETTE_MODERN_USER_AGENT = "akd/1.0 CFNetwork/3896.300.31 Darwin/27.3.0"
 # gsa.apple.com's certificate is issued under Apple Root CA, which the usual CA bundles don't include. Requests to
 # Apple's provisioning service are verified against the usual bundle plus this certificate
 # (SHA-256 B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24).
@@ -761,8 +768,33 @@ class AnisetteV3:
             info = response.json()
             if not isinstance(info.get("client_info"), str) or not isinstance(info.get("user_agent"), str):
                 raise AnisetteError(f"unexpected client_info : {info}")
+            info = self.authenticationInfo(info)
             self.client_info[server] = info
         return self.client_info[server]
+
+    @staticmethod
+    def authenticationInfo(info: dict) -> dict:
+        """Replace only the known stale public-server profile, keeping client info and User-Agent in sync."""
+        client_override = os.environ.get("ALTSERVER_ANISETTE_CLIENT_INFO", "").strip()
+        user_agent_override = os.environ.get("ALTSERVER_ANISETTE_USER_AGENT", "").strip()
+        if bool(client_override) != bool(user_agent_override):
+            raise AnisetteError(
+                "set ALTSERVER_ANISETTE_CLIENT_INFO and ALTSERVER_ANISETTE_USER_AGENT together "
+                "so Apple's client identity and User-Agent remain matched"
+            )
+
+        result = dict(info)
+        if client_override:
+            result["client_info"] = client_override
+            result["user_agent"] = user_agent_override
+            return result
+
+        legacy_client_info = "<Mac OS X;10.12.6;16G29>"
+        legacy_user_agent = "CFNetwork/811.5.4"
+        if legacy_client_info in result["client_info"] and legacy_user_agent in result["user_agent"]:
+            result["client_info"] = ANISETTE_MODERN_CLIENT_INFO
+            result["user_agent"] = ANISETTE_MODERN_USER_AGENT
+        return result
 
     @staticmethod
     def appleHeaders(info, identifier: bytes) -> dict:
