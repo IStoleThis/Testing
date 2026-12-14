@@ -118,8 +118,19 @@ IOS_SIGNATURE_REJECTED = (26, 4)
 # How long to keep looking when no device is found
 DEVICE_WAIT = 3
 
-# usbmuxd (USB tethered mode) and netmuxd (Wi-Fi mode) both serve this socket
+# usbmuxd serves phones connected over USB on this socket. The system starts it when a phone is plugged in.
 USBMUXD_SOCKET_PATH = "/var/run/usbmuxd"
+# netmuxd serves phones on the network (Wi-Fi mode) on a socket of its own, without USB. On /var/run/usbmuxd it
+# would compete with usbmuxd, which the system starts again whenever a phone is plugged in and which then takes
+# the socket over.
+NETMUXD_SOCKET_PATH = "/var/run/netmuxd"
+NETMUXD_ARGS = ["--disable-usb", "--socket-path", NETMUXD_SOCKET_PATH]
+# libimobiledevice programs (AltServer, ideviceinfo) use netmuxd instead of usbmuxd with this
+NETMUXD_ENVIRONMENT = {"USBMUXD_SOCKET_ADDRESS": "UNIX:" + NETMUXD_SOCKET_PATH}
+# What netmuxd writes to its log: info, and the phones it sees announcing themselves on the network
+NETMUXD_LOG_FILTER = "info,netmuxd::mdns=debug,netmuxd::pairing_file=debug"
+# How long to wait for a muxer to answer after starting it
+MUXER_WAIT = 5
 # lockdownd on the phone, and the lockdown domain that holds the Wi-Fi sync setting
 LOCKDOWN_PORT = 62078
 WIRELESS_LOCKDOWN_DOMAIN = "com.apple.mobile.wireless_lockdown"
@@ -1018,7 +1029,9 @@ class AltServerDaemon:
         # AltServer-Linux keeps its signing certificate in ./AltServerData, relative to its working directory.
         # Started from another folder it finds no cached certificate, revokes the existing one and makes a new one,
         # which stops every app signed with the old certificate from launching. Always run it from the script folder.
-        self.altserver = StartLogged([ALTSERVER_PATH], "altserver-daemon.log", cwd=CURRENT_DIRECTORY)
+        # In Wi-Fi mode it reaches phones through netmuxd
+        self.altserver = StartLogged([ALTSERVER_PATH], "altserver-daemon.log", cwd=CURRENT_DIRECTORY,
+                                     env=MuxerEnvironment(Netmuxd_is_on))
         print(f"AltServer daemon started, log : {LogPath('altserver-daemon.log')}")
 
     def kill(self):
@@ -1036,50 +1049,112 @@ def PIDsOf(name) -> list:
         return []
 
 
+# Run as root to start netmuxd: in a session of its own, without a terminal, with its output going straight to
+# its log, and prints its process ID. Started with `sudo -b` instead, it would stay attached to the terminal sudo
+# opens for it, and what happens to such a background command differs between sudo versions.
+NETMUXD_LAUNCHER = """
+import subprocess, sys
+log_path, log_filter, *command = sys.argv[1:]
+with open(log_path, "ab") as log:
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd="/",
+                               start_new_session=True,
+                               env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "RUST_LOG": log_filter})
+print(process.pid)
+"""
+
+
 class Netmuxd:
     def __init__(self):
+        self.log_offset = 0
         if Netmuxd_is_on:
-            self.stopUsbmuxd()
+            # Also stops a netmuxd left over from an earlier run
+            self.kill()
             self.start()
 
-    @staticmethod
-    def stopUsbmuxd():
-        pids = PIDsOf("usbmuxd")
-        if pids:
-            subprocess.run(["sudo", "kill", "-9", *pids])
-
-    def start(self):
+    def start(self) -> bool:
         os.makedirs(LOG_DIRECTORY, exist_ok=True)
-        with open(LogPath("netmuxd.log"), "ab") as log:
-            subprocess.run(["sudo", "-b", NETMUXD_PATH], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        log_path = LogPath("netmuxd.log")
+        # Created here so the log belongs to you; netmuxd (as root) only appends to it
+        with open(log_path, "ab") as log:
+            log.write(f"\n=== {datetime.datetime.now().strftime(TIME_FORMAT)} : {NETMUXD_PATH} "
+                      f"{' '.join(NETMUXD_ARGS)} ===\n".encode())
+            self.log_offset = log.tell()
+        result = subprocess.run(["sudo", sys.executable, "-c", NETMUXD_LAUNCHER, log_path, NETMUXD_LOG_FILTER,
+                                 NETMUXD_PATH, *NETMUXD_ARGS],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if result.returncode != 0 or not result.stdout.strip().isdigit():
+            message = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+            print(f"Could not start netmuxd : {message}")
+            return False
+        DebugPrint(f"netmuxd PID {result.stdout.strip()}")
+        return True
 
     def kill(self):
-        if PIDsOf("netmuxd"):
-            subprocess.run(["sudo", "killall", "netmuxd"])
+        if not PIDsOf("netmuxd"):
+            return
+        subprocess.run(["sudo", "killall", "netmuxd"])
+        if not WaitForProcessToExit("netmuxd", timeout=3):
+            # A stopped netmuxd (state T) doesn't act on SIGTERM until it is continued
+            subprocess.run(["sudo", "killall", "-9", "netmuxd"])
+            WaitForProcessToExit("netmuxd")
+
+    def newLog(self) -> str:
+        """What netmuxd wrote to its log since it was last started."""
+        try:
+            with open(LogPath("netmuxd.log"), "rb") as log:
+                log.seek(self.log_offset)
+                return log.read().decode(errors="replace")
+        except OSError:
+            return ""
 
     def switchWiFi(self):
         global Netmuxd_is_on
         Netmuxd_is_on = True
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
-        self.stopUsbmuxd()
         self.kill()
-        # Only one program can hold the phone's USB connection, so let the old one finish exiting first
-        WaitForProcessToExit("usbmuxd")
-        WaitForProcessToExit("netmuxd")
         self.start()
 
     def switchTether(self):
         global Netmuxd_is_on
         Netmuxd_is_on = False
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
-        # Stop netmuxd before starting usbmuxd: both serve /var/run/usbmuxd, and netmuxd holds the
-        # phone's USB connection until it has exited
         self.kill()
-        WaitForProcessToExit("netmuxd")
-        os.makedirs(LOG_DIRECTORY, exist_ok=True)
-        # Created here so the log belongs to you; usbmuxd (as root) only appends to it
-        open(LogPath("usbmuxd.log"), "ab").close()
-        subprocess.run(["sudo", "usbmuxd", "--verbose", f"--logfile={LogPath('usbmuxd.log')}"])
+        StartUsbmuxd()
+
+
+def StartUsbmuxd():
+    """Starts usbmuxd unless it is running. The system starts it when a phone is plugged in, but not always."""
+    if PIDsOf("usbmuxd"):
+        if MuxerAnswers(USBMUXD_SOCKET_PATH):
+            return
+        # Running without its socket: earlier versions of this script ran netmuxd on /var/run/usbmuxd, and
+        # netmuxd deletes that file when it stops, even after usbmuxd has taken it over
+        subprocess.run(["sudo", "killall", "usbmuxd"])
+        WaitForProcessToExit("usbmuxd")
+    os.makedirs(LOG_DIRECTORY, exist_ok=True)
+    # Created here so the log belongs to you; usbmuxd (as root) only appends to it
+    open(LogPath("usbmuxd.log"), "ab").close()
+    subprocess.run(["sudo", "usbmuxd", "--verbose", f"--logfile={LogPath('usbmuxd.log')}"])
+
+
+def USBPhonePresent(root="/sys/bus/usb/devices") -> bool:
+    """Whether an iPhone, iPad or iPod touch is plugged in, from the kernel's list of USB devices."""
+    try:
+        entries = os.listdir(root)
+    except OSError:
+        return False
+    for entry in entries:
+        try:
+            with open(os.path.join(root, entry, "idVendor")) as vendor:
+                if vendor.read().strip() != "05ac":
+                    continue
+            with open(os.path.join(root, entry, "idProduct")) as product:
+                # The product IDs usbmuxd's udev rule handles
+                if 0x1290 <= int(product.read().strip(), 16) <= 0x12AF:
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def WaitForProcessToExit(name, timeout=5) -> bool:
@@ -1105,22 +1180,32 @@ def SwitchToWiFi(netmuxd, altserverdaemon):
     if not NETMUXD_IS_AVAILABLE:
         print(f"Wi-Fi mode needs netmuxd, which is not available for {ARCH}. Staying in USB tethered mode")
         return
-    # Phones plugged in now get Wi-Fi sync turned on, which they need to be found over Wi-Fi
-    results = EnableWifiSync()
+    results = {}
+    plugged_in = USBPhonePresent()
+    if plugged_in:
+        # Phones plugged in now get Wi-Fi sync turned on, which they need to be found over Wi-Fi. Earlier versions
+        # of this script stopped usbmuxd in Wi-Fi mode, so it may need starting.
+        StartUsbmuxd()
+        results = EnableWifiSync(wait=DEVICE_WAIT)
     names = {udid: DeviceValue(udid, False, "DeviceName") or udid for udid in results}
     ReportWifiSync(results, names)
-    if Netmuxd_is_on:
+    if Netmuxd_is_on and MuxerAnswers(NETMUXD_SOCKET_PATH):
         print("Already in Wi-Fi mode")
     else:
-        print("Switching from USB tethered mode to Wi-Fi mode ...")
+        print("netmuxd isn't answering, restarting it ..." if Netmuxd_is_on
+              else "Switching from USB tethered mode to Wi-Fi mode ...")
         netmuxd.switchWiFi()
         altserverdaemon.restart()
-        if not WaitForProcess("netmuxd"):
-            print(f"Switched to Wi-Fi mode, but netmuxd is not running. See {LogPath('netmuxd.log')}")
+        if not WaitForMuxer(NETMUXD_SOCKET_PATH):
+            print("Switched to Wi-Fi mode, but netmuxd isn't answering")
+            DiagnoseNetmuxd(netmuxd)
             return
         print("Now in Wi-Fi mode")
     if not results:
-        print("No phone is plugged in. To set up a phone for Wi-Fi mode, plug it in once and press w again")
+        if plugged_in:
+            print("A phone is plugged in, but usbmuxd doesn't list it. Unlock it, tap Trust if it asks, and press w again")
+        else:
+            print("No phone is plugged in. To set up a phone for Wi-Fi mode, plug it in once and press w again")
         return
     ready = [udid for udid, result in results.items() if result in ("on", "turned on")]
     if not ready:
@@ -1132,10 +1217,15 @@ def SwitchToWiFi(netmuxd, altserverdaemon):
             print(f"Found {names[udid]} over Wi-Fi. You can unplug it: AltStore can refresh it over Wi-Fi while this "
                   "script runs")
         else:
-            print(f"{names[udid]} has not shown up over Wi-Fi yet. Keep it unlocked and on the same Wi-Fi network,\n"
-                  "unplug it and press p in a minute to check. If it never shows up, the network may keep devices from\n"
-                  "seeing each other (guest networks and some mesh routers do), or a firewall may block mDNS\n"
-                  f"(UDP port 5353). Details are in {LogPath('netmuxd.log')}")
+            print(f"{names[udid]} has not shown up over Wi-Fi yet.")
+            log_text = netmuxd.newLog()
+            DescribeWifiDiscovery(log_text)
+            for line in NetmuxdMessages(log_text, only_discovery=True)[-8:]:
+                print(f"    {line}")
+            print("Keep it unlocked and on the same Wi-Fi network, unplug it and press p in a minute to check.\n"
+                  "If it never shows up, the network may keep devices from seeing each other (guest networks and\n"
+                  f"some mesh routers do), or a firewall may block mDNS (UDP port 5353). Details are in "
+                  f"{LogPath('netmuxd.log')}")
 
 
 def SwitchToTether(netmuxd, altserverdaemon):
@@ -1145,10 +1235,10 @@ def SwitchToTether(netmuxd, altserverdaemon):
     print("Switching from Wi-Fi mode to USB tethered mode ...")
     netmuxd.switchTether()
     altserverdaemon.restart()
-    if WaitForProcess("usbmuxd"):
+    if WaitForMuxer(USBMUXD_SOCKET_PATH):
         print("Now in USB tethered mode")
     else:
-        print(f"Switched to USB tethered mode, but usbmuxd is not running. See {LogPath('usbmuxd.log')}")
+        print(f"Switched to USB tethered mode, but usbmuxd isn't answering. See {LogPath('usbmuxd.log')}")
 
 
 def getSUDO():
@@ -1177,14 +1267,12 @@ def ParseVersion(text) -> tuple:
     return tuple(parts)
 
 
-def ListUDIDs(network: bool) -> list:
-    flag = "-n" if network else "-l"
-    result = subprocess.run(["idevice_id", flag], capture_output=True, text=True)
-    if result.returncode != 0:
-        message = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
-        print(f"idevice_id {flag} failed : {message}")
-        return []
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+Ideviceinfo_missing_reported = False
+
+
+def MuxerEnvironment(network):
+    """The environment for libimobiledevice programs that talk to a phone over the network (netmuxd) or USB."""
+    return dict(os.environ, **NETMUXD_ENVIRONMENT) if network else None
 
 
 def DeviceValue(udid, network, key) -> str:
@@ -1192,8 +1280,13 @@ def DeviceValue(udid, network, key) -> str:
     if network:
         args.insert(1, "-n")
     try:
-        result = subprocess.run(args, capture_output=True, text=True)
+        result = subprocess.run(args, capture_output=True, text=True, env=MuxerEnvironment(network))
     except FileNotFoundError:
+        global Ideviceinfo_missing_reported
+        if not Ideviceinfo_missing_reported:
+            Ideviceinfo_missing_reported = True
+            print("ideviceinfo not found, so phones show up without their names. Install libimobiledevice-utils "
+                  "(see README)")
         return ""
     return result.stdout.strip() if result.returncode == 0 else ""
 
@@ -1328,7 +1421,7 @@ class Lockdown:
         self.sock.close()
 
 
-def EnableWifiSync(udids=None) -> dict:
+def EnableWifiSync(udids=None, wait=0) -> dict:
     """Turns on Wi-Fi sync on the phones connected over USB (all of them, or those in udids).
 
     A phone only announces itself on the network, which Wi-Fi mode needs, once Wi-Fi sync is on. Finder and iTunes
@@ -1336,12 +1429,18 @@ def EnableWifiSync(udids=None) -> dict:
     with this computer's pairing record. Returns {UDID: "on", "turned on" or an error message}.
     """
     results = {}
-    try:
-        with Muxer() as mux:
-            devices = mux.usbDevices()
-    except (OSError, MuxError, ValueError) as error:
-        DebugPrint(f"Could not list devices for Wi-Fi sync : {error}")
-        return results
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            with Muxer() as mux:
+                devices = mux.usbDevices()
+        except (OSError, MuxError, ValueError) as error:
+            DebugPrint(f"Could not list devices for Wi-Fi sync : {error}")
+            devices = []
+        # A phone shows up a moment after usbmuxd starts
+        if devices or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
     for device_id, udid in devices:
         if udids is not None and udid not in udids:
             continue
@@ -1369,6 +1468,127 @@ def EnableWifiSync(udids=None) -> dict:
     return results
 
 
+def MuxerDevices(path) -> list:
+    """(UDID, connection type) of each device the muxer on path lists. Raises OSError or MuxError without one."""
+    with Muxer(path) as mux:
+        answer = mux.request("ListDevices")
+    if not isinstance(answer.get("DeviceList"), list):
+        raise MuxError(f"unexpected answer to ListDevices : {answer}")
+    devices = []
+    for device in answer["DeviceList"]:
+        properties = device.get("Properties", {})
+        if properties.get("SerialNumber"):
+            devices.append((properties["SerialNumber"], properties.get("ConnectionType", "")))
+    return devices
+
+
+def MuxerAnswers(path) -> bool:
+    try:
+        MuxerDevices(path)
+        return True
+    except (OSError, MuxError, ValueError):
+        return False
+
+
+def WaitForMuxer(path, timeout=MUXER_WAIT) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        if MuxerAnswers(path):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def NetmuxdProcesses() -> list:
+    """(PID, state, command line) of each running netmuxd."""
+    try:
+        result = subprocess.run(["ps", "-o", "pid=,stat=,args=", "-C", "netmuxd"], capture_output=True, text=True)
+    except FileNotFoundError:
+        return [(pid, "?", "netmuxd") for pid in PIDsOf("netmuxd")]
+    processes = []
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2:
+            processes.append((parts[0], parts[1], parts[2] if len(parts) > 2 else ""))
+    return processes
+
+
+def RequiredGlibc(path):
+    """The newest glibc version the program at path needs, as a tuple, or None."""
+    try:
+        with open(path, "rb") as program:
+            versions = re.findall(rb"GLIBC_(\d+)\.(\d+)", program.read())
+    except OSError:
+        return None
+    return max(((int(major), int(minor)) for major, minor in versions), default=None)
+
+
+def SystemGlibc():
+    """This system's glibc version as a tuple, or None (for example with musl)."""
+    try:
+        name, version = os.confstr("CS_GNU_LIBC_VERSION").split()
+        major, minor = version.split(".")[:2]
+        return (int(major), int(minor))
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def NetmuxdMessages(log_text, only_discovery=False) -> list:
+    """netmuxd's log lines without the device lists it prints for every ListDevices request."""
+    lines = []
+    for line in log_text.splitlines():
+        if not line.strip() or line[0].isspace() or line.strip() in ("{", "}") or line.startswith("DeviceList"):
+            continue
+        if only_discovery and not any(word in line for word in ("netmuxd::mdns", "netmuxd::pairing_file",
+                                                                 "ERROR", "WARN")):
+            continue
+        lines.append(line)
+    return lines
+
+
+def DiagnoseNetmuxd(netmuxd):
+    """Prints why netmuxd isn't answering: whether it runs, in which state, and what it wrote to its log."""
+    processes = NetmuxdProcesses()
+    output = netmuxd.newLog()
+    if not processes:
+        print("netmuxd is not running.")
+        if not output.strip():
+            # Nothing in the log, so see whether it can run on this system at all
+            try:
+                result = subprocess.run([NETMUXD_PATH, "--help"], capture_output=True, text=True, timeout=10)
+                if result.returncode != 0:
+                    output = (result.stderr + result.stdout).strip() or f"exit code {result.returncode}"
+            except (OSError, subprocess.TimeoutExpired) as error:
+                output = str(error)
+    for pid, state, args in processes:
+        stopped = ", stopped" if state.startswith("T") else ""
+        print(f"netmuxd is running : PID {pid}, state {state}{stopped} : {args}")
+    needed, system = RequiredGlibc(NETMUXD_PATH), SystemGlibc()
+    if needed and system and needed > system:
+        print(f"This netmuxd build needs glibc {needed[0]}.{needed[1]} or newer, and this system has "
+              f"{system[0]}.{system[1]}, so it can't run here.")
+    lines = NetmuxdMessages(output)[-10:]
+    if lines:
+        print(f"Last lines from netmuxd ({LogPath('netmuxd.log')}) :")
+        for line in lines:
+            print(f"    {line}")
+    else:
+        print(f"netmuxd wrote nothing to {LogPath('netmuxd.log')}")
+
+
+def DescribeWifiDiscovery(log_text):
+    """Says what netmuxd saw of phones announcing themselves on the network, from its log."""
+    resolved = log_text.count("Resolved service")
+    unmatched = log_text.count("No paired device matched")
+    if resolved == 0:
+        print("netmuxd hasn't seen any iPhone or iPad announce itself on this network (Bonjour service\n"
+              "_apple-mobdev2._tcp).")
+    elif unmatched and "matched UDID" not in log_text and "Found UDID" not in log_text:
+        print(f"netmuxd sees {resolved} announcement(s) on the network, but none matches a phone paired with this\n"
+              "computer (pairing records are in /var/lib/lockdown).")
+
+
 def WaitForWifiDevices(udids, timeout=WIFI_DISCOVERY_WAIT) -> set:
     """The UDIDs among udids that the muxer lists as connected over the network, waiting up to timeout seconds."""
     def key(udid):
@@ -1378,12 +1598,10 @@ def WaitForWifiDevices(udids, timeout=WIFI_DISCOVERY_WAIT) -> set:
     deadline = time.monotonic() + timeout
     while True:
         try:
-            with Muxer() as mux:
-                for device in mux.request("ListDevices").get("DeviceList", []):
-                    properties = device.get("Properties", {})
-                    udid = wanted.get(key(properties.get("SerialNumber", "")))
-                    if udid and properties.get("ConnectionType") == "Network":
-                        found.add(udid)
+            for serial, connection in MuxerDevices(NETMUXD_SOCKET_PATH):
+                udid = wanted.get(key(serial))
+                if udid and connection == "Network":
+                    found.add(udid)
         except (OSError, MuxError, ValueError) as error:
             DebugPrint(f"Could not list devices : {error}")
         if len(found) == len(wanted) or time.monotonic() >= deadline:
@@ -1416,30 +1634,43 @@ class DeviceManager:
         self.devices = []
 
     @staticmethod
-    def findUDIDs() -> list:
-        found = [(udid, False) for udid in ListUDIDs(network=False)]
+    def findUDIDs(problems=None) -> list:
+        """(UDID, over network) of each phone found. Muxers that don't answer are noted in problems."""
+        problems = {} if problems is None else problems
+        found = []
+        try:
+            found = [(udid, False) for udid, connection in MuxerDevices(USBMUXD_SOCKET_PATH) if connection == "USB"]
+        except (OSError, MuxError, ValueError) as error:
+            # In Wi-Fi mode usbmuxd only needs to run while a phone is plugged in
+            if not Netmuxd_is_on:
+                problems["usbmuxd"] = error
         if Netmuxd_is_on:
             usb = {udid for udid, _ in found}
-            found += [(udid, True) for udid in ListUDIDs(network=True) if udid not in usb]
+            try:
+                found += [(udid, True) for udid, connection in MuxerDevices(NETMUXD_SOCKET_PATH)
+                          if connection == "Network" and udid not in usb]
+            except (OSError, MuxError, ValueError) as error:
+                problems["netmuxd"] = error
         return found
 
     def getDevices(self) -> list[iDevice]:
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
         self.devices = []
-        try:
-            found = self.findUDIDs()
-            # A phone shows up a moment after it is plugged in or after switching modes
-            deadline = time.monotonic() + DEVICE_WAIT
-            while not found and time.monotonic() < deadline:
-                time.sleep(1)
-                found = self.findUDIDs()
-        except FileNotFoundError:
-            print("idevice_id not found, install libimobiledevice-utils (see README)")
-            return self.devices
+        problems = {}
+        found = self.findUDIDs(problems)
+        # A phone shows up a moment after it is plugged in or after switching modes
+        deadline = time.monotonic() + DEVICE_WAIT
+        while not found and time.monotonic() < deadline:
+            time.sleep(1)
+            problems = {}
+            found = self.findUDIDs(problems)
         DebugPrint(found)
+        for muxer, error in problems.items():
+            socket_path = NETMUXD_SOCKET_PATH if muxer == "netmuxd" else USBMUXD_SOCKET_PATH
+            fix = "press w to restart it" if muxer == "netmuxd" else "press t to start it"
+            print(f"{muxer} isn't answering on {socket_path} ({error}): {fix}. Details are in {LogPath(muxer + '.log')}")
         if not found:
             mode = "Wi-Fi" if Netmuxd_is_on else "USB tethered"
-            muxer = "netmuxd" if Netmuxd_is_on else "usbmuxd"
             print(f"No devices found ({mode} mode)")
             if Netmuxd_is_on:
                 print("Over Wi-Fi the phone has to be unlocked, on the same network as this computer and have Wi-Fi\n"
@@ -1448,7 +1679,7 @@ class DeviceManager:
             else:
                 print("Unlock the phone and check that it shows up in `lsusb`. If you just switched modes, unplug it and\n"
                       "plug it back in.")
-            print(f"Details are in {LogPath(muxer + '.log')}")
+            print(f"Details are in {LogPath(('netmuxd' if Netmuxd_is_on else 'usbmuxd') + '.log')}")
         for udid, network in found:
             name = DeviceValue(udid, network, "DeviceName") or "Unknown device"
             self.devices.append(iDevice(name=name, UDID=udid, network=network))
@@ -1527,7 +1758,8 @@ class InstallationManager:
         # Pass an argument list, not a shell string, so passwords with quotes and paths with spaces arrive intact.
         # AltServer-Linux only takes the password as an argument, so it is still visible in `ps` while it runs.
         subprocess.run([ALTSERVER_PATH, "-u", self.selectedDevice.UDID, "-a", self.account,
-                        "-p", self.password, self.filePath], cwd=CURRENT_DIRECTORY)
+                        "-p", self.password, self.filePath], cwd=CURRENT_DIRECTORY,
+                       env=MuxerEnvironment(self.selectedDevice.network))
 
     def getInfo(self) -> list:
         return [self.selectedDevice.name, self.account, "<hidden>", self.filePath]
@@ -1553,6 +1785,9 @@ def main():
     anisette.prepare()
     netmuxd = Netmuxd()
     altserverdaemon = AltServerDaemon()
+    if Netmuxd_is_on and not WaitForMuxer(NETMUXD_SOCKET_PATH):
+        print("Wi-Fi mode : netmuxd isn't answering")
+        DiagnoseNetmuxd(netmuxd)
 
     stopped = False
 

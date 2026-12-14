@@ -108,18 +108,18 @@ class CompatibilityTests(QuietTestCase):
 
 
 class DeviceListTests(QuietTestCase):
-    def test_missing_libimobiledevice_is_reported(self):
-        with patch.object(main.subprocess, "run", side_effect=FileNotFoundError("idevice_id")):
-            self.assertEqual(main.DeviceManager().getDevices(), [])
-        self.assertIn("libimobiledevice-utils", self.output.getvalue())
+    def test_missing_ideviceinfo_is_reported_once(self):
+        with patch.object(main.subprocess, "run", side_effect=FileNotFoundError("ideviceinfo")), \
+                patch.object(main, "Ideviceinfo_missing_reported", False):
+            self.assertEqual(main.DeviceValue("UDID1", False, "DeviceName"), "")
+            self.assertEqual(main.DeviceValue("UDID1", True, "DeviceName"), "")
+        self.assertEqual(self.output.getvalue().count("libimobiledevice-utils"), 1)
 
-    def test_wifi_mode_lists_usb_and_network_devices_once(self):
-        def fake_list(network):
-            return ["NET-ONLY", "BOTH"] if network else ["BOTH"]
-        with patch.object(main, "Netmuxd_is_on", True), patch.object(main, "ListUDIDs", fake_list), \
-                patch.object(main, "DeviceValue", lambda udid, network, key: f"{udid}-phone"):
-            devices = main.DeviceManager().getDevices()
-        self.assertEqual([(d.UDID, d.network) for d in devices], [("BOTH", False), ("NET-ONLY", True)])
+    def test_names_of_phones_on_wifi_come_from_netmuxd(self):
+        with patch.object(main.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "iPhone\n", "")) as run:
+            self.assertEqual(main.DeviceValue("UDID1", True, "DeviceName"), "iPhone")
+        self.assertEqual(run.call_args[0][0], ["ideviceinfo", "-n", "-u", "UDID1", "-k", "DeviceName"])
+        self.assertEqual(run.call_args.kwargs["env"]["USBMUXD_SOCKET_ADDRESS"], "UNIX:" + main.NETMUXD_SOCKET_PATH)
 
 
 class ScriptUpdateTests(QuietTestCase):
@@ -174,19 +174,6 @@ class BackgroundProcessTests(QuietTestCase):
         self.assertEqual(args[0], [main.ALTSERVER_PATH])
         self.assertEqual(kwargs["cwd"], main.CURRENT_DIRECTORY)
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
-
-    def test_tether_switch_stops_netmuxd_before_starting_usbmuxd(self):
-        calls = []
-        # netmuxd is running when the switch starts, then gone after killall
-        running = iter([["123"], ["123"], []])
-        with tempfile.TemporaryDirectory() as logs, patch.object(main, "LOG_DIRECTORY", logs), \
-                patch.object(main, "PIDsOf", side_effect=lambda name: calls.append(("pidof", name)) or next(running)), \
-                patch.object(main.subprocess, "run", side_effect=lambda args, **_: calls.append(args)), \
-                patch.object(main.time, "sleep"), patch.object(main, "Netmuxd_is_on", True):
-            main.Netmuxd.switchTether(main.Netmuxd.__new__(main.Netmuxd))
-        self.assertEqual(calls, [("pidof", "netmuxd"), ["sudo", "killall", "netmuxd"],
-                                 ("pidof", "netmuxd"), ("pidof", "netmuxd"),
-                                 ["sudo", "usbmuxd", "--verbose", f"--logfile={logs}/usbmuxd.log"]])
 
 
 if __name__ == "__main__":

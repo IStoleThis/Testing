@@ -203,7 +203,8 @@ class WifiSyncTests(unittest.TestCase):
             self.assertEqual(main.EnableWifiSync(), {})
 
     def test_finds_phones_listed_over_the_network(self):
-        self.phone()
+        phone = self.phone()
+        self.context.enter_context(patch.object(main, "NETMUXD_SOCKET_PATH", phone.path))
         # The fake muxer lists OTHER_UDID over the network and UDID over USB only
         self.assertEqual(main.WaitForWifiDevices([OTHER_UDID.replace("-", "").lower()], timeout=0),
                          {OTHER_UDID.replace("-", "").lower()})
