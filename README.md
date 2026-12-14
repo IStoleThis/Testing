@@ -61,6 +61,8 @@ To see why an app closes on launch, run `idevicesyslog | grep -iE "altstore|amfi
 
 A phone only announces itself on the network, which Wi-Fi mode needs, once Wi-Fi sync is on (Finder and iTunes call it "Show this iPhone when on Wi-Fi"). Plug the phone in, unlock it and press `w`: the script turns Wi-Fi sync on over USB, switches to Wi-Fi mode and waits up to 15 seconds for the phone to show up over Wi-Fi. Installing with `i` or `f` over USB turns it on as well. Once it says "Found … over Wi-Fi", you can unplug the phone; `p` shows how each phone is connected. If the phone never shows up, check that the network lets devices see each other (guest networks and some mesh routers don't) and that no firewall blocks mDNS (UDP port 5353).
 
+In Wi-Fi mode netmuxd runs next to usbmuxd, on a socket of its own (`/var/run/netmuxd`), and AltServer reaches phones through it. Neither stops the other, so plugging a phone in, which makes the system start usbmuxd, doesn't break Wi-Fi mode. To use libimobiledevice tools over Wi-Fi yourself, point them at netmuxd: `USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/netmuxd idevice_id -n`. When netmuxd doesn't answer, the script says whether it runs, in which state, and what it last wrote to `logs/netmuxd.log`, which also lists the phones netmuxd sees announcing themselves on the network.
+
 AltStore finds AltServer through Avahi. Check the two services, if they aren't up and running, then these commands down below will start them
 
 `avahi-daemon.service` and `avahi-daemon.socket`

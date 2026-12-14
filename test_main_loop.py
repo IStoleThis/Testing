@@ -9,7 +9,7 @@ import main
 class MainLoopTests(unittest.TestCase):
     """The menu: i and f install without a y/n question, u restarts by itself, updates at start are installed."""
 
-    def run_main(self, answers, devices=None, update_available=False, update_result=False):
+    def run_main(self, answers, devices=None, update_available=False, update_result=False, netmuxd_answers=True):
         self.events = []
         self.prompts = []
         answers = iter(answers)
@@ -40,9 +40,12 @@ class MainLoopTests(unittest.TestCase):
                 "getSecret": Mock(return_value="hunter2"),
                 "EnableWifiSync": self.wifi_sync,
                 "Update": Mock(return_value=update_result),
+                "WaitForMuxer": Mock(return_value=netmuxd_answers),
                 "RestartScript": Mock(side_effect=lambda: self.events.append("restart") or (_ for _ in ()).throw(SystemExit)),
             }.items():
                 stack.enter_context(patch.object(main, name, value))
+            stack.enter_context(patch.object(main, "Netmuxd_is_on", True))
+            stack.enter_context(patch.object(main, "NETMUXD_IS_AVAILABLE", True))
             stack.enter_context(patch.object(main.atexit, "register"))
             stack.enter_context(patch.object(main.signal, "signal"))
             stack.enter_context(patch.object(main.DeviceManager, "getDevices", return_value=devices))
@@ -97,6 +100,12 @@ class MainLoopTests(unittest.TestCase):
     def test_updates_found_at_start_are_installed_before_anything_runs(self):
         self.run_main(["e"], update_available=True)
         self.assertEqual(self.events[:2], ["download", "start netmuxd"])
+
+    def test_netmuxd_that_does_not_answer_at_start_is_explained(self):
+        with patch.object(main, "DiagnoseNetmuxd") as diagnose:
+            output = self.run_main(["e"], netmuxd_answers=False)
+        self.assertIn("Wi-Fi mode : netmuxd isn't answering", output)
+        diagnose.assert_called_once()
 
     def test_nothing_is_downloaded_when_everything_is_current(self):
         self.run_main(["e"], update_available=False)
