@@ -175,11 +175,16 @@ class BackgroundProcessTests(QuietTestCase):
 
     def test_tether_switch_stops_netmuxd_before_starting_usbmuxd(self):
         calls = []
-        with patch.object(main, "PIDsOf", return_value=["123"]), \
+        # netmuxd is running when the switch starts, then gone after killall
+        running = iter([["123"], ["123"], []])
+        with tempfile.TemporaryDirectory() as logs, patch.object(main, "LOG_DIRECTORY", logs), \
+                patch.object(main, "PIDsOf", side_effect=lambda name: calls.append(("pidof", name)) or next(running)), \
                 patch.object(main.subprocess, "run", side_effect=lambda args, **_: calls.append(args)), \
-                patch.object(main, "Netmuxd_is_on", True):
+                patch.object(main.time, "sleep"), patch.object(main, "Netmuxd_is_on", True):
             main.Netmuxd.switchTether(main.Netmuxd.__new__(main.Netmuxd))
-        self.assertEqual(calls, [["sudo", "killall", "netmuxd"], ["sudo", "usbmuxd"]])
+        self.assertEqual(calls, [("pidof", "netmuxd"), ["sudo", "killall", "netmuxd"],
+                                 ("pidof", "netmuxd"), ("pidof", "netmuxd"),
+                                 ["sudo", "usbmuxd", "--verbose", f"--logfile={logs}/usbmuxd.log"]])
 
 
 if __name__ == "__main__":
