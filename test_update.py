@@ -1,0 +1,95 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+
+import main
+
+
+class UpdateOptionTests(unittest.TestCase):
+    """The `u` option, used while the script keeps running."""
+
+    def setUp(self):
+        self.context = ExitStack()
+        self.addCleanup(self.context.close)
+        self.root = Path(self.context.enter_context(tempfile.TemporaryDirectory()))
+        self.output = io.StringIO()
+        self.context.enter_context(redirect_stdout(self.output))
+        versions = {"AltServer": "r1", "AltStore": "2.3", "Netmuxd": "v0.4.4", "Anisette-Server": "2.2.0", "Script": ""}
+        (self.root / "version.json").write_text(json.dumps(versions))
+        (self.root / "AltStore.ipa").write_bytes(b"PKold")
+        for name, value in {
+            "VERSION_JSON_PATH": str(self.root / "version.json"),
+            "ALTSTORE_PATH": str(self.root / "AltStore.ipa"),
+            "ALTSERVER_PATH": str(self.root / "AltServer"),
+            "NETMUXD_PATH": str(self.root / "netmuxd"),
+            "ANISETTE_SERVER_PATH": str(self.root / "anisette-server"),
+            "NETMUXD_IS_AVAILABLE": True,
+            "Version_Fetched": True,
+            "Latest_AltServer_Version": "r1",
+            "Latest_AltStore_Version": "2.3.4",
+            "Latest_Netmuxd_Version": "v0.4.4",
+            "Latest_Anisette_Server_Version": "2.2.0",
+            "Latest_Script_Version": "",
+            "AltStore_URL": "https://example.invalid/2_3_4.ipa",
+        }.items():
+            self.context.enter_context(patch.object(main, name, value))
+        self.context.enter_context(patch.object(main, "current_version_json", dict(versions), create=True))
+        self.context.enter_context(patch.object(main, "getAnswer", return_value="y"))
+
+    def stored(self):
+        return json.loads((self.root / "version.json").read_text())
+
+    def test_update_downloads_now_and_is_not_reported_again(self):
+        with patch.object(main.requests, "get", return_value=Mock(content=b"PKnew")) as get:
+            main.Update()
+            get.assert_called_once_with("https://example.invalid/2_3_4.ipa", timeout=120)
+            self.assertEqual((self.root / "AltStore.ipa").read_bytes(), b"PKnew")
+            self.assertEqual(self.stored()["AltStore"], "2.3.4")
+
+            self.output.truncate(0)
+            self.assertFalse(main.CheckUpdate())
+            main.Update()
+        self.assertEqual(get.call_count, 1)
+        self.assertIn("up to date", self.output.getvalue())
+        self.assertNotIn("is updatable", self.output.getvalue())
+
+    def test_answering_yes_twice_does_not_crash(self):
+        with patch.object(main.requests, "get", return_value=Mock(content=b"PKnew")):
+            main.Update()
+            main.Update()
+
+    def test_failed_download_keeps_the_old_file_and_still_reports_the_update(self):
+        response = Mock(raise_for_status=Mock(side_effect=requests.HTTPError("503")))
+        with patch.object(main.requests, "get", return_value=response):
+            main.Update()
+        self.assertEqual((self.root / "AltStore.ipa").read_bytes(), b"PKold")
+        self.assertEqual(self.stored()["AltStore"], "2.3")
+        self.assertIn("AltStore update failed", self.output.getvalue())
+        self.assertTrue(main.CheckUpdate())
+
+    def test_check_clears_flags_left_from_an_earlier_check(self):
+        with patch.object(main, "Latest_AltStore_Version", "2.3"), patch.object(main, "AltServer_Is_Updatable", True), \
+                patch.object(main, "AltStore_Is_Updatable", True):
+            self.assertFalse(main.CheckUpdate())
+            self.assertFalse(main.AltServer_Is_Updatable)
+            self.assertFalse(main.AltStore_Is_Updatable)
+
+    def test_replacing_a_running_program_asks_for_a_restart(self):
+        with patch.object(main, "Latest_Anisette_Server_Version", "2.2.1"), \
+                patch.object(main, "Anisette_Server_URL", "https://example.invalid/anisette-server-x86_64"), \
+                patch.object(main, "Latest_AltStore_Version", "2.3"), \
+                patch.object(main.requests, "get", return_value=Mock(content=b"\x7fELFnew")):
+            main.Update()
+        self.assertEqual((self.root / "anisette-server").stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.stored()["Anisette-Server"], "2.2.1")
+        self.assertIn("Restart the script", self.output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
