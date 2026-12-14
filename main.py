@@ -30,11 +30,12 @@ SCRIPT_BRANCH = "rewrite"
 
 # AltServer
 # NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022): apps it signs crash on launch on
-# iOS 26.4 and later. This repository builds AltServer-Linux with the ldid from AltServer-Windows 1.7.4 and the iOS 18
-# provisioning profile fix (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
+# iOS 26.4 and later, and Apple's sign-in servers answer its requests with HTTP 503. This repository builds
+# AltServer-Linux with the ldid from AltServer-Windows 1.7.4, the iOS 18 provisioning profile fix and AltSign's current
+# sign-in requests (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
 # RELEASE_TAG in altserver/versions.env. Architectures without a patched build still get v0.0.5.
 ALTSERVER_REPO = "IStoleThis/Testing"
-ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r1"
+ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r2"
 PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # ANISETTE-SERVER

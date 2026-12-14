@@ -1,6 +1,6 @@
 # Patched AltServer-Linux
 
-`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r1` release on x86_64 and aarch64 instead
+`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r2` release on x86_64 and aarch64 instead
 of NyaMisty's AltServer-Linux v0.0.5. That release is built from the files in this folder by
 `.github/workflows/build-altserver.yml`.
 
@@ -12,6 +12,13 @@ AltStore fixed this in AltServer for Windows 1.7.4 (March 2026) by replacing `ld
 ([rileytestut/AltServer-Windows@62a7a2b](https://github.com/rileytestut/AltServer-Windows/commit/62a7a2be90c08e5e4773e6bbba5484e3704e19fd)),
 but AltServer-Linux was never rebuilt.
 
+Apple's sign-in servers (`gsa.apple.com`) also started answering AltServer 1.5.0's requests with HTTP 503
+("Received auth response status code: 503", then "Server returned invalid response"). AltStore changed how
+AltSign talks to them in late 2026: a new connection for every request, a different `User-Agent` and Xcode version,
+and a smaller client dictionary
+([rileytestut/AltSign](https://github.com/rileytestut/AltSign) `023265c`, `a6db2d7`, `06c4bdd`; AltServer for
+Windows 1.7.5).
+
 ## What changes
 
 On top of AltServer-Linux `78764512` (`versions.env` pins every source):
@@ -21,6 +28,8 @@ On top of AltServer-Linux `78764512` (`versions.env` pins every source):
 - `patches/upstream/0001-…`: `Signer.cpp` uses the new ldid API, as in 1.7.4, with a `/` path separator for Linux.
 - `patches/upstream/0002-…`: AltServer 1.7.2's fix for apps becoming unverified on iOS 18 (it stops removing
   provisioning profiles on iOS 18 and later), unchanged from upstream.
+- `patches/upstream/0003-…`: Apple ID sign-in requests sent the way AltSign sends them now (see above), plus a log
+  line that explains an HTTP 5xx from Apple.
 - `patches/altserver-linux/0001-…`: the old ldid needed Windows paths rewritten while building; the new one handles
   both separators, so the rewrite step only renames `main()`.
 

@@ -47,6 +47,8 @@ jobs:
           grep -q "Usage:" help.txt
           # Present only in the ldid from AltServer 1.7.4
           grep -q "missing path separator on" AltServer-${{ matrix.arch }}
+          # Sign-in requests as AltSign sends them now (patch 0003)
+          grep -q "akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0" AltServer-${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v4
         with:

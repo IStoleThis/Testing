@@ -1,0 +1,164 @@
+Subject: [PATCH] Send GrandSlam (Apple ID sign-in) requests the way AltSign does now
+
+gsa.apple.com answers the sign-in requests of AltServer-Linux (AltServer-Windows 1.5.0) with HTTP 503.
+Ports the changes AltStore made in AltSign (rileytestut/AltSign, notarized branch) and AltServer-Windows 1.7.5:
+
+- a new connection for every GrandSlam request (AltSign 023265c, AltServer-Windows 5eb3509)
+- User-Agent "akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0" (AltSign a6db2d7, 06c4bdd)
+- Accept, X-Xcode-Version, X-Apple-App-Info and Connection headers as AltSign sends them
+- the client dictionary (cpd) as AltSign sends it (AltSign 06c4bdd)
+- the same user agent and Xcode version for the two-factor code requests
+- a log line that explains an HTTP 5xx from GrandSlam
+
+Applies to upstream_repo (AltServer-Windows 1.5.0) in NyaMisty/AltServer-Linux.
+---
+diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
+index 1331e31..668f3be 100755
+--- a/AltSign/AppleAPI+Authentication.cpp
++++ b/AltSign/AppleAPI+Authentication.cpp
+@@ -239,21 +239,15 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 	strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+ 
+ 	std::map<std::string, plist_t> clientDictionary = {
+-		{ "bootstrap", plist_new_bool(true) },
+-		{ "icscrec", plist_new_bool(true) },
+-		{ "loc", plist_new_string(anisetteData->locale().c_str()) },
+-		{ "pbe", plist_new_bool(false) },
+-		{ "prkgen", plist_new_bool(true) },
++		{ "bootstrap", plist_new_string("true") },
++		{ "icscrec", plist_new_string("true") },
++		{ "pbe", plist_new_string("false") },
++		{ "prkgen", plist_new_string("true") },
+ 		{ "svct", plist_new_string("iCloud") },
+-		{ "X-Apple-I-Client-Time", plist_new_string(dateString) },
+-		{ "X-Apple-Locale", plist_new_string(anisetteData->locale().c_str()) },
+-		{ "X-Apple-I-TimeZone", plist_new_string(anisetteData->timeZone().c_str()) },
++		{ "loc", plist_new_string("en_US") },
+ 		{ "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()) },
+-		{ "X-Apple-I-MD-LU", plist_new_string(anisetteData->localUserID().c_str()) },
+ 		{ "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()) },
+-		{ "X-Apple-I-MD-RINFO", plist_new_uint(anisetteData->routingInfo()) },
+-		{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) },
+-		{ "X-Apple-I-SRL-NO", plist_new_string(anisetteData->deviceSerialNumber().c_str()) }
++		{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) }
+ 	};
+ 
+ 	/* Begin CoreCrypto Logic */
+@@ -377,21 +371,15 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 		strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+ 
+ 		std::map<std::string, plist_t> clientDictionary = {
+-		{ "bootstrap", plist_new_bool(true) },
+-		{ "icscrec", plist_new_bool(true) },
+-		{ "loc", plist_new_string(anisetteData->locale().c_str()) },
+-		{ "pbe", plist_new_bool(false) },
+-		{ "prkgen", plist_new_bool(true) },
++		{ "bootstrap", plist_new_string("true") },
++		{ "icscrec", plist_new_string("true") },
++		{ "pbe", plist_new_string("false") },
++		{ "prkgen", plist_new_string("true") },
+ 		{ "svct", plist_new_string("iCloud") },
+-		{ "X-Apple-I-Client-Time", plist_new_string(dateString) },
+-		{ "X-Apple-Locale", plist_new_string(anisetteData->locale().c_str()) },
+-		{ "X-Apple-I-TimeZone", plist_new_string(anisetteData->timeZone().c_str()) },
++		{ "loc", plist_new_string("en_US") },
+ 		{ "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()) },
+-		{ "X-Apple-I-MD-LU", plist_new_string(anisetteData->localUserID().c_str()) },
+ 		{ "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()) },
+-		{ "X-Apple-I-MD-RINFO", plist_new_uint(anisetteData->routingInfo()) },
+-		{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) },
+-		{ "X-Apple-I-SRL-NO", plist_new_string(anisetteData->deviceSerialNumber().c_str()) }
++		{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) }
+ 		};
+ 
+ 		auto cpd = plist_new_dict();
+@@ -617,21 +605,15 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 					strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+ 
+ 					std::map<std::string, plist_t> clientDictionary = {
+-					{ "bootstrap", plist_new_bool(true) },
+-					{ "icscrec", plist_new_bool(true) },
+-					{ "loc", plist_new_string(anisetteData->locale().c_str()) },
+-					{ "pbe", plist_new_bool(false) },
+-					{ "prkgen", plist_new_bool(true) },
++					{ "bootstrap", plist_new_string("true") },
++					{ "icscrec", plist_new_string("true") },
++					{ "pbe", plist_new_string("false") },
++					{ "prkgen", plist_new_string("true") },
+ 					{ "svct", plist_new_string("iCloud") },
+-					{ "X-Apple-I-Client-Time", plist_new_string(dateString) },
+-					{ "X-Apple-Locale", plist_new_string(anisetteData->locale().c_str()) },
+-					{ "X-Apple-I-TimeZone", plist_new_string(anisetteData->timeZone().c_str()) },
++					{ "loc", plist_new_string("en_US") },
+ 					{ "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()) },
+-					{ "X-Apple-I-MD-LU", plist_new_string(anisetteData->localUserID().c_str()) },
+ 					{ "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()) },
+-					{ "X-Apple-I-MD-RINFO", plist_new_uint(anisetteData->routingInfo()) },
+-					{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) },
+-					{ "X-Apple-I-SRL-NO", plist_new_string(anisetteData->deviceSerialNumber().c_str()) }
++					{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) }
+ 					};
+ 
+ 					auto cpd = plist_new_dict();
+@@ -766,11 +748,12 @@ pplx::task<bool> AppleAPI::RequestTwoFactorCode(
+ 
+ 	std::map<utility::string_t, utility::string_t> headers = {
+ 		{L"Content-Type", L"text/x-xml-plist"},
+-		{L"User-Agent", L"Xcode"},
++		{L"User-Agent", L"akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0"},
+ 		{L"Accept", L"text/x-xml-plist"},
+ 		{L"Accept-Language", L"en-us"},
+ 		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
+-		{L"X-Xcode-Version", L"11.2 (11B41)"},
++		{L"X-Xcode-Version", L"27.0 (27A5218g)"},
++		{L"Connection", L"close"},
+ 
+ 		{L"X-Apple-Identity-Token", encodedIdentityToken},
+ 		{L"X-Apple-I-MD-M", WideStringFromString(anisetteData->machineID()) },
+@@ -960,11 +943,16 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 	uint32_t length = 0;
+ 	plist_to_xml(plist, &plistXML, &length);
+ 
++	// Same headers as AltSign (December 2026). GrandSlam answers HTTP 503 to requests whose User-Agent
++	// doesn't fit the anisette client or has no Darwin version, and to reused connections.
+ 	std::map<utility::string_t, utility::string_t> headers = {
+ 		{L"Content-Type", L"text/x-xml-plist"},
+ 		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription())},
+-		{L"Accept", L"*/*"},
+-		{L"User-Agent", L"akd/1.0 CFNetwork/978.0.7 Darwin/18.7.0"}
++		{L"Accept", L"text/x-xml-plist"},
++		{L"X-Xcode-Version", L"27.0 (27A5218g)"},
++		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
++		{L"Connection", L"close"},
++		{L"User-Agent", L"akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0"}
+ 	};
+ 
+ 	uri_builder builder(U("/grandslam/GsService2"));
+@@ -991,6 +979,11 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 		.then([=](http_response response)
+ 			{
+ 				odslog("Received auth response status code: " << response.status_code());
++
++				if (response.status_code() >= 500)
++				{
++					odslog("Apple's authentication servers returned HTTP " << response.status_code() << ". This is most likely a problem on Apple's end or with the request format, not with your Apple ID or password.");
++				}
+ 				return response.extract_vector();
+ 			})
+ 				.then([=](std::vector<unsigned char> compressedData)
+diff --git a/AltSign/AppleAPI.cpp b/AltSign/AppleAPI.cpp
+index d6da806..a65ba63 100755
+--- a/AltSign/AppleAPI.cpp
++++ b/AltSign/AppleAPI.cpp
+@@ -1012,5 +1012,10 @@ web::http::client::http_client AppleAPI::client()
+ 
+ web::http::client::http_client AppleAPI::gsaClient()
+ {
+-	return this->_gsaClient;
++	// A new client, and so a new connection, for every GrandSlam request: Apple's servers answer every
++	// request after the second on one connection with HTTP 503 (AltSign 023265c, AltServer 1.7.5).
++	http_client_config config;
++	config.set_validate_certificates(false);
++
++	return web::http::client::http_client(U("https://gsa.apple.com"), config);
+ }
