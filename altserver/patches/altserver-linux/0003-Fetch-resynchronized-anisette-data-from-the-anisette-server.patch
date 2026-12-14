@@ -1,0 +1,73 @@
+Subject: [PATCH] Fetch resynchronized anisette data from the anisette server
+
+AnisetteDataManager can ask the anisette server to resynchronize first, by passing GrandSlam's X-Apple-I-MD-DATA as
+?sim= (main.py's anisette bridge forwards it to its anisette v3 server), and main() installs that as AppleAPI's
+resync handler. Needs upstream patch 0005.
+---
+diff --git a/src/AltServerMain.cpp b/src/AltServerMain.cpp
+index ff505ad..0d7b10a 100644
+--- a/src/AltServerMain.cpp
++++ b/src/AltServerMain.cpp
+@@ -24,6 +24,8 @@
+ #include "AnisetteDataManager.h"
+ #include "AppleAPI.hpp"
+ 
++std::shared_ptr<AnisetteData> FetchResyncedAnisetteData(std::string sim);
++
+ #define odslog(msg) { std::stringstream ss; ss << msg << std::endl; OutputDebugStringA(ss.str().c_str()); }
+ 
+ #include <pplx/pplxtasks.h>
+@@ -185,6 +187,10 @@ int main(int argc, char *argv[]) {
+ 	AppleAPI::getInstance()->setAnisetteDataRefreshHandler([]() {
+ 		return AnisetteDataManager::instance()->FetchAnisetteData();
+ 	});
++	// Resynchronized anisette data when Apple says it is out of sync (hsc 434, AltSign anisetteDataResyncHandler)
++	AppleAPI::getInstance()->setAnisetteDataResyncHandler([](std::string sim) {
++		return FetchResyncedAnisetteData(sim);
++	});
+ 
+ 	if (installApp) {
+ 		odslog("Installing app...");
+diff --git a/src/AnisetteDataManager.cpp b/src/AnisetteDataManager.cpp
+index 62791df..6aa2bfe 100644
+--- a/src/AnisetteDataManager.cpp
++++ b/src/AnisetteDataManager.cpp
+@@ -59,7 +59,9 @@ std::string GetAnisetteURL() {
+ 	return U("https://armconverter.com/anisette/irGb3Quww8zrhgqnzmrx");
+ }
+ 
+-std::shared_ptr<AnisetteData> AnisetteDataManager::FetchAnisetteData()
++// With sim, asks the anisette server to resynchronize with the X-Apple-I-MD-DATA value from GrandSlam's hsc 434
++// answer first (main.py's anisette bridge passes it to its anisette v3 server).
++static std::shared_ptr<AnisetteData> FetchAnisetteDataFromServer(std::optional<std::string> sim)
+ {
+ 	// auto client = web::http::client::http_client(U("https://armconverter.com"));
+ 	// std::string wideURI = ("/anisette/irGb3Quww8zrhgqnzmrx");
+@@ -72,6 +74,10 @@ std::shared_ptr<AnisetteData> AnisetteDataManager::FetchAnisetteData()
+ 
+ 	auto client = web::http::client::http_client(GetAnisetteURL());
+ 	http_request request(methods::GET);
++	if (sim.has_value())
++	{
++		request.set_request_uri(uri_builder(U("/")).append_query(U("sim"), *sim).to_string());
++	}
+ 	
+ 	std::map<utility::string_t, utility::string_t> headers = {
+ 		{"User-Agent", "Xcode"},
+@@ -162,6 +168,16 @@ std::shared_ptr<AnisetteData> AnisetteDataManager::FetchAnisetteData()
+ 	return anisetteData;
+ }
+ 
++std::shared_ptr<AnisetteData> AnisetteDataManager::FetchAnisetteData()
++{
++	return FetchAnisetteDataFromServer(std::nullopt);
++}
++
++std::shared_ptr<AnisetteData> FetchResyncedAnisetteData(std::string sim)
++{
++	return FetchAnisetteDataFromServer(sim);
++}
++
+ bool AnisetteDataManager::ReprovisionDevice(std::function<void(void)> provisionCallback)
+ {
+ #if !SPOOF_MAC

@@ -1,0 +1,213 @@
+Subject: [PATCH] Resynchronize anisette data on hsc 434 and log GrandSlam's hsc
+
+GrandSlam answers hsc 434 with X-Apple-I-MD-DATA when the anisette data is out of sync with Apple. Like AltSign
+(rileytestut/AltSign 5ba595a), Authenticate() now passes that value to a resync handler
+(AppleAPI::setAnisetteDataResyncHandler) and sends init once more with the same SRP values and the resynchronized
+anisette data, which the rest of the sign-in uses. Without a handler, or on a second 434, it fails with
+InvalidAnisetteData. GrandSlam errors are also logged with their hsc.
+
+Applies after 0004, to upstream_repo (AltServer-Windows 1.5.0) in NyaMisty/AltServer-Linux.
+---
+diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
+index bfcaa6c..4e8f5e6 100755
+--- a/AltSign/AppleAPI+Authentication.cpp
++++ b/AltSign/AppleAPI+Authentication.cpp
+@@ -258,6 +258,85 @@ std::shared_ptr<AnisetteData> AppleAPI::RefreshAnisetteData(std::shared_ptr<Anis
+ 	return freshAnisetteData;
+ }
+ 
++void AppleAPI::setAnisetteDataResyncHandler(std::function<std::shared_ptr<AnisetteData>(std::string sim)> handler)
++{
++	std::lock_guard<std::mutex> lock(this->_authenticationMutex);
++	this->_anisetteDataResyncHandler = handler;
++}
++
++std::shared_ptr<AnisetteData> AppleAPI::ResyncAnisetteData(std::string sim)
++{
++	std::function<std::shared_ptr<AnisetteData>(std::string sim)> handler;
++	{
++		std::lock_guard<std::mutex> lock(this->_authenticationMutex);
++		handler = this->_anisetteDataResyncHandler;
++	}
++
++	auto anisetteData = handler ? handler(sim) : nullptr;
++	if (anisetteData == nullptr)
++	{
++		throw APIError(APIErrorCode::InvalidAnisetteData);
++	}
++
++	return anisetteData;
++}
++
++uint64_t ALTGrandSlamHSC(plist_t statusDictionary)
++{
++	uint64_t hsc = 0;
++	auto hscNode = statusDictionary != nullptr ? plist_dict_get_item(statusDictionary, "hsc") : nullptr;
++	if (hscNode != nullptr && plist_get_node_type(hscNode) == PLIST_UINT)
++	{
++		plist_get_uint_val(hscNode, &hsc);
++	}
++
++	return hsc;
++}
++
++// GrandSlam answers hsc 434 with X-Apple-I-MD-DATA when the anisette data is out of sync with Apple (AltSign 5ba595a).
++// Returns that value for a resync, or nothing when the response is not a resync request.
++std::optional<std::string> ALTAnisetteResyncData(plist_t response)
++{
++	auto statusDictionary = plist_dict_get_item(response, "Status");
++	if (ALTGrandSlamHSC(statusDictionary) != 434)
++	{
++		return std::nullopt;
++	}
++
++	std::string sim;
++	auto simNode = plist_dict_get_item(statusDictionary, "X-Apple-I-MD-DATA");
++	if (simNode != nullptr && plist_get_node_type(simNode) == PLIST_STRING)
++	{
++		char* value = nullptr;
++		plist_get_string_val(simNode, &value);
++		if (value != nullptr)
++		{
++			sim = value;
++			free(value);
++		}
++	}
++	else if (simNode != nullptr && plist_get_node_type(simNode) == PLIST_DATA)
++	{
++		char* bytes = nullptr;
++		uint64_t size = 0;
++		plist_get_data_val(simNode, &bytes, &size);
++		if (bytes != nullptr)
++		{
++			std::vector<unsigned char> data(bytes, bytes + size);
++			sim = utility::conversions::to_utf8string(utility::conversions::to_base64(data));
++			free(bytes);
++		}
++	}
++
++	if (sim.empty())
++	{
++		odslog("Apple asked to resynchronize the anisette data but sent nothing to resynchronize with.");
++		throw APIError(APIErrorCode::InvalidAnisetteData);
++	}
++
++	return sim;
++}
++
+ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> AppleAPI::Authenticate(
+ 	std::string appleID,
+ 	std::string password,
+@@ -340,8 +419,61 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 		{ "o", plist_new_string("init") }
+ 	};
+ 
++	// GrandSlam answers hsc 434 with X-Apple-I-MD-DATA when the anisette data is out of sync with Apple: resynchronize
++	// it once and send init again with the same SRP values. Later steps use the resynchronized data (AltSign 5ba595a).
++	auto currentAnisetteData = std::make_shared<std::shared_ptr<AnisetteData>>(anisetteData);
++	auto makeInitParameters = [=](std::shared_ptr<AnisetteData> anisetteData) {
++		auto cpd = plist_new_dict();
++		plist_dict_set_item(cpd, "bootstrap", plist_new_string("true"));
++		plist_dict_set_item(cpd, "icscrec", plist_new_string("true"));
++		plist_dict_set_item(cpd, "pbe", plist_new_string("false"));
++		plist_dict_set_item(cpd, "prkgen", plist_new_string("true"));
++		plist_dict_set_item(cpd, "svct", plist_new_string("iCloud"));
++		plist_dict_set_item(cpd, "loc", plist_new_string("en_US"));
++		plist_dict_set_item(cpd, "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()));
++		plist_dict_set_item(cpd, "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()));
++		plist_dict_set_item(cpd, "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()));
++
++		auto psPlist = plist_new_array();
++		plist_array_append_item(psPlist, plist_new_string("s2k"));
++		plist_array_append_item(psPlist, plist_new_string("s2k_fo"));
++
++		std::map<std::string, plist_t> parameters = {
++			{ "A2k", plist_new_data((const char *)A_bytes, A_size) },
++			{ "ps", psPlist },
++			{ "cpd", cpd },
++			{ "u", plist_new_string(appleID.c_str()) },
++			{ "o", plist_new_string("init") }
++		};
++		return parameters;
++	};
++
+ 	auto task = this->SendAuthenticationRequest(parameters, anisetteData)
++		.then([=](plist_t plist) -> pplx::task<plist_t> {
++			auto sim = ALTAnisetteResyncData(plist);
++			if (!sim.has_value())
++			{
++				return pplx::task_from_result(plist);
++			}
++
++			odslog("Apple asked to resynchronize the anisette data, signing in again once.");
++			auto resyncedAnisetteData = this->ResyncAnisetteData(*sim);
++			*currentAnisetteData = resyncedAnisetteData;
++
++			return this->SendAuthenticationRequest(makeInitParameters(resyncedAnisetteData), resyncedAnisetteData)
++				.then([](plist_t plist) {
++					if (ALTAnisetteResyncData(plist).has_value())
++					{
++						odslog("Apple asked to resynchronize the anisette data again.");
++						throw APIError(APIErrorCode::InvalidAnisetteData);
++					}
++
++					return plist;
++				});
++		})
+ 		.then([=](plist_t plist) {
++		// The anisette data the sign-in continues with (resynchronized if Apple asked for that)
++		auto anisetteData = *currentAnisetteData;
+ 
+ 		size_t M_size = ccsrp_get_session_key_length(srp_ctx);
+ 		char* M_bytes = (char*)malloc(M_size);
+@@ -1108,6 +1240,13 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 					throw APIError(APIErrorCode::InvalidResponse);
+ 				}
+ 
++				// hsc 434 asks for an anisette resync, which Authenticate() handles (AltSign 5ba595a)
++				auto hsc = ALTGrandSlamHSC(statusNode);
++				if (hsc == 434)
++				{
++					return dictionary;
++				}
++
+ 				auto node = plist_dict_get_item(statusNode, "ec");
+ 				int64_t resultCode = 0;
+ 				
+@@ -1145,6 +1284,11 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 					break;
+ 				}
+ 
++				if (resultCode != 0)
++				{
++					odslog("GrandSlam error " << resultCode << " (hsc " << hsc << ")");
++				}
++
+ 				switch (resultCode)
+ 				{
+ 				case 0: return dictionary;
+diff --git a/AltSign/AppleAPI.hpp b/AltSign/AppleAPI.hpp
+index d29f3d2..88f3172 100755
+--- a/AltSign/AppleAPI.hpp
++++ b/AltSign/AppleAPI.hpp
+@@ -50,6 +50,11 @@ public:
+ 	// Optional. Apple rejects one-time passwords that were already used, so when this is set authentication asks
+ 	// for fresh anisette data before each step that follows the first sign-in. (AltSign anisetteDataRefreshHandler)
+ 	void setAnisetteDataRefreshHandler(std::function<std::shared_ptr<AnisetteData>(void)> handler);
++
++	// Optional. Called once when GrandSlam answers hsc 434 (anisette data out of sync) with the X-Apple-I-MD-DATA
++	// value it returned. The handler resynchronizes the anisette provider and returns fresh anisette data.
++	// (AltSign anisetteDataResyncHandler)
++	void setAnisetteDataResyncHandler(std::function<std::shared_ptr<AnisetteData>(std::string sim)> handler);
+     
+     // Teams
+ 	pplx::task<std::vector<std::shared_ptr<Team>>> FetchTeams(std::shared_ptr<Account> account, std::shared_ptr<AppleAPISession> session);
+@@ -86,6 +91,8 @@ private:
+ 	std::optional<std::string> _authenticationUserAgent;
+ 	std::function<std::shared_ptr<AnisetteData>(void)> _anisetteDataRefreshHandler;
+ 	std::shared_ptr<AnisetteData> RefreshAnisetteData(std::shared_ptr<AnisetteData> anisetteData);
++	std::function<std::shared_ptr<AnisetteData>(std::string sim)> _anisetteDataResyncHandler;
++	std::shared_ptr<AnisetteData> ResyncAnisetteData(std::string sim);
+     
+     web::http::client::http_client _servicesClient;
+     web::http::client::http_client servicesClient();

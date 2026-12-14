@@ -46,7 +46,7 @@ SCRIPT_BRANCH = "rewrite"
 # sign-in requests (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
 # RELEASE_TAG in altserver/versions.env. Architectures without a patched build still get v0.0.5.
 ALTSERVER_REPO = "IStoleThis/Testing"
-ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r3"
+ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r4"
 PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # ANISETTE
@@ -56,6 +56,8 @@ PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 # anisette v3 server that runs on a Mac and serves it to AltServer on 127.0.0.1, in the format AltServer-Linux reads.
 # A v3 server never gets your Apple ID, password or verification codes: it sees your IP address, a random identity
 # this script makes once (ANISETTE_STATE_PATH) and provisioning data. The servers are tried in order.
+# An identity is provisioned for one client info and only used with it: when the client info changes (the server's,
+# or the substitute below), the script provisions a new identity, because Apple rejects the mismatch.
 # Some public servers still advertise a macOS 10.12.6 client profile. Apple has been returning HTTP 503 for that
 # stale profile, so the client replaces that exact legacy profile with a tested, internally matched modern profile.
 # Set both ALTSERVER_ANISETTE_CLIENT_INFO and ALTSERVER_ANISETTE_USER_AGENT together to supply your own matched pair.
@@ -750,16 +752,26 @@ class AnisetteV3:
             json.dump(state, output, indent=2)
         os.replace(temporary, self.state_path)
 
-    def identity(self, server) -> dict:
+    def identity(self, server, client_info) -> dict:
+        """The identity provisioned with server for client_info, or a new one to provision.
+
+        Apple rejects sign-ins whose client info differs from the one the identity was provisioned with, so an
+        identity is only reused for the client info it was provisioned for (like AltServer's anisette v3 client).
+        """
         identity = self.loadState().get(server)
         try:
             if isinstance(identity, dict) and len(base64.b64decode(identity["identifier"])) == 16:
-                return identity
+                if identity.get("client_info") == client_info:
+                    return identity
+                if identity.get("adi_pb"):
+                    print(f"The anisette identity for {server} was set up for different client info, setting up a new one")
         except (KeyError, TypeError, ValueError):
             pass
-        identity = {"identifier": base64.b64encode(os.urandom(16)).decode()}
-        self.saveIdentity(server, identity)
-        return identity
+        return self.newIdentity(client_info)
+
+    @staticmethod
+    def newIdentity(client_info) -> dict:
+        return {"identifier": base64.b64encode(os.urandom(16)).decode(), "client_info": client_info}
 
     def clientInfo(self, server) -> dict:
         if server not in self.client_info:
@@ -835,6 +847,10 @@ class AnisetteV3:
             start_url, finish_url = bag["urls"]["midStartProvisioning"], bag["urls"]["midFinishProvisioning"]
         except (KeyError, TypeError) as error:
             raise AnisetteError("Apple's lookup answer has no provisioning URLs") from error
+        for url in (start_url, finish_url):
+            parts = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+            if not parts or parts.scheme != "https" or parts.hostname != "gsa.apple.com" or parts.username:
+                raise AnisetteError(f"unexpected provisioning URL from Apple's lookup : {url}")
         websocket_url = "ws" + server[len("http"):] + "/v3/provisioning_session"
         with WebSocket(websocket_url) as websocket:
             while True:
@@ -861,9 +877,13 @@ class AnisetteV3:
                 else:
                     raise AnisetteError(f"provisioning failed : {message.get('message') or result}")
 
-    def oneTimePassword(self, server, identity) -> dict:
-        response = requests.post(f"{server}/v3/get_headers", timeout=ANISETTE_TIMEOUT,
-                                 json={"identifier": identity["identifier"], "adi_pb": identity["adi_pb"]})
+    def oneTimePassword(self, server, identity, sim=None) -> dict:
+        body = {"identifier": identity["identifier"], "adi_pb": identity["adi_pb"]}
+        if sim:
+            # Resynchronize first with the X-Apple-I-MD-DATA value from GrandSlam's hsc 434 answer
+            identifier = base64.b64decode(identity["identifier"])
+            body.update(sim=sim, device_id=str(uuid.UUID(bytes=identifier)), md_lu=hashlib.sha256(identifier).hexdigest())
+        response = requests.post(f"{server}/v3/get_headers", timeout=ANISETTE_TIMEOUT, json=body)
         response.raise_for_status()
         answer = response.json()
         if answer.get("result") == "Headers":
@@ -874,17 +894,18 @@ class AnisetteV3:
             raise AnisetteNotProvisioned(message)
         raise AnisetteError(f"get_headers failed : {message}")
 
-    def anisetteFrom(self, server) -> dict:
+    def anisetteFrom(self, server, sim=None) -> dict:
         info = self.clientInfo(server)
-        identity = self.identity(server)
+        identity = self.identity(server, info["client_info"])
         headers = None
         if identity.get("adi_pb"):
             try:
-                headers = self.oneTimePassword(server, identity)
+                headers = self.oneTimePassword(server, identity, sim)
             except AnisetteNotProvisioned:
-                identity.pop("adi_pb", None)
+                # The server doesn't know this identity anymore: set up a new one, like AltServer does
+                identity = self.newIdentity(info["client_info"])
         if headers is None:
-            print(f"Setting up anisette data with {server} (only needed once) ...")
+            print(f"Setting up anisette data with {server} as {info['client_info']} (only needed once) ...")
             self.provision(server, info, identity)
             self.saveIdentity(server, identity)
             headers = self.oneTimePassword(server, identity)
@@ -906,18 +927,22 @@ class AnisetteV3:
             "User-Agent": info["user_agent"],
         }
 
-    def anisette(self) -> dict:
+    def anisette(self, sim=None) -> dict:
+        """Fresh anisette data. With sim (GrandSlam's hsc 434 answer), resynchronized by the server that made it."""
         with self.lock:
-            servers = ([self.server] if self.server else []) + [server for server in self.servers if server != self.server]
+            if sim and self.server:
+                servers = [self.server]
+            else:
+                servers = ([self.server] if self.server else []) + [server for server in self.servers if server != self.server]
             errors = []
             for server in servers:
                 try:
-                    data = self.anisetteFrom(server)
+                    data = self.anisetteFrom(server, sim)
                 except (AnisetteError, requests.RequestException, OSError, ValueError, KeyError) as error:
                     errors.append(f"{server} : {error}")
                     continue
                 if server != self.server:
-                    print(f"Anisette data from {server}")
+                    print(f"Anisette data from {server} as {data['X-MMe-Client-Info']}")
                     self.server = server
                 return data
             raise AnisetteError("no anisette server worked (" + " ; ".join(errors) + ")")
@@ -932,8 +957,9 @@ class AnisetteBridge:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                sim = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("sim", [None])[0]
                 try:
-                    status, answer = 200, bridge.provider.anisette()
+                    status, answer = 200, bridge.provider.anisette(sim=sim)
                 except AnisetteError as error:
                     print(f"\nCould not get anisette data, so Apple sign-in will fail : {error}")
                     status, answer = 502, {"error": str(error)}

@@ -54,6 +54,8 @@ jobs:
           grep -q "akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0" AltServer-${{ matrix.arch }}
           # Apple's current two-factor flow (patch 0004)
           grep -q "Apple sent a verification code to your trusted devices." AltServer-${{ matrix.arch }}
+          # Anisette resync on hsc 434 (patch 0005)
+          grep -q "Apple asked to resynchronize the anisette data" AltServer-${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v4
         with:

@@ -18,8 +18,11 @@ import requests
 
 import main
 
-CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-USER_AGENT = "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
+CLIENT_INFO = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+USER_AGENT = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+# What the public Mac servers report, which main.py replaces with ANISETTE_MODERN_CLIENT_INFO
+LEGACY_CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+LEGACY_USER_AGENT = "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
 START_URL = "https://gsa.apple.com/grandslam/MidService/startMachineProvisioning"
 FINISH_URL = "https://gsa.apple.com/grandslam/MidService/finishMachineProvisioning"
 # Every field AltServer-Linux's AnisetteDataManager reads with jsonVal.at(), so a missing one makes it throw
@@ -107,6 +110,8 @@ class FakeV3Server:
 
     def __init__(self, provisioning_result=None):
         self.provisioning_result = provisioning_result
+        self.client_info, self.user_agent = CLIENT_INFO, USER_AGENT
+        self.header_requests = []
         self.provisioned = {}
         self.sessions = 0
         self.otp_count = 0
@@ -134,9 +139,10 @@ class FakeV3Server:
                 return
             method, path, _ = request_line.split(" ")
             if path == "/v3/client_info":
-                send_json(conn, {"client_info": CLIENT_INFO, "user_agent": USER_AGENT})
+                send_json(conn, {"client_info": self.client_info, "user_agent": self.user_agent})
             elif path == "/v3/get_headers" and method == "POST":
                 request = json.loads(body)
+                self.header_requests.append(request)
                 if self.provisioned.get(request["identifier"]) != request["adi_pb"]:
                     send_json(conn, {"result": "GetHeadersError", "message": "ADIOTPRequest failed: -45061"})
                     return
@@ -179,15 +185,16 @@ class FakeV3Server:
 class FakeApple:
     """Apple's lookup and machine provisioning endpoints, as main.requests.request sees them."""
 
-    def __init__(self):
+    def __init__(self, client_info=CLIENT_INFO, user_agent=USER_AGENT, lookup=None):
+        self.client_info, self.user_agent, self.lookup = client_info, user_agent, lookup
         self.calls = []
 
     def __call__(self, method, url, headers=None, data=None, timeout=None, verify=None):
         self.calls.append((method, url, headers, verify))
-        assert headers["X-Mme-Client-Info"] == CLIENT_INFO and headers["User-Agent"] == USER_AGENT
+        assert (headers["X-Mme-Client-Info"], headers["User-Agent"]) == (self.client_info, self.user_agent), headers
         assert verify and main.APPLE_ROOT_CA_PEM in Path(verify).read_text()
         if url.endswith("/lookup"):
-            answer = {"urls": {"midStartProvisioning": START_URL, "midFinishProvisioning": FINISH_URL}}
+            answer = self.lookup or {"urls": {"midStartProvisioning": START_URL, "midFinishProvisioning": FINISH_URL}}
         elif url == START_URL:
             assert plistlib.loads(data) == {"Header": {}, "Request": {}}
             answer = {"Response": {"spim": "c3BpbQ==", "Status": {"ec": 0}}}
@@ -245,13 +252,74 @@ class AnisetteV3Tests(unittest.TestCase):
         self.assertRegex(answer["X-Apple-I-Client-Time"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertTrue(answer["X-Apple-I-MD-RINFO"].isdigit())
 
-    def test_identity_the_server_forgot_is_provisioned_again(self):
+    def identifier(self, server):
+        return json.loads(Path(self.state_path).read_text())[server.url]["identifier"]
+
+    def test_identity_the_server_forgot_is_replaced(self):
         server = self.server()
         main.AnisetteV3([server.url], self.state_path).anisette()
+        first = self.identifier(server)
         server.provisioned.clear()
         answer = main.AnisetteV3([server.url], self.state_path).anisette()
         self.assertEqual(server.sessions, 2)
         self.assertTrue(answer["X-Apple-I-MD"].startswith("otp"))
+        # Like AltServer: a new identity, not the old identifier provisioned again
+        self.assertNotEqual(self.identifier(server), first)
+
+    def test_new_identity_when_the_client_info_changes(self):
+        server = self.server()
+        main.AnisetteV3([server.url], self.state_path).anisette()
+        first = self.identifier(server)
+        server.client_info = CLIENT_INFO.replace("26B131", "26C60")
+        self.apple.client_info = server.client_info
+        answer = main.AnisetteV3([server.url], self.state_path).anisette()
+        self.assertEqual(server.sessions, 2)
+        self.assertNotEqual(self.identifier(server), first)
+        self.assertEqual(answer["X-MMe-Client-Info"], server.client_info)
+        self.assertEqual(json.loads(Path(self.state_path).read_text())[server.url]["client_info"], server.client_info)
+        self.assertIn("set up for different client info, setting up a new one", self.output.getvalue())
+        # Same client info again: the identity is kept
+        main.AnisetteV3([server.url], self.state_path).anisette()
+        self.assertEqual(server.sessions, 2)
+
+    def test_identity_from_before_client_info_was_recorded_is_replaced(self):
+        server = self.server()
+        main.AnisetteV3([server.url], self.state_path).anisette()
+        state = json.loads(Path(self.state_path).read_text())
+        old = state[server.url]
+        del old["client_info"]
+        Path(self.state_path).write_text(json.dumps(state))
+        main.AnisetteV3([server.url], self.state_path).anisette()
+        self.assertEqual(server.sessions, 2)
+        self.assertNotEqual(self.identifier(server), old["identifier"])
+
+    def test_legacy_server_profile_is_replaced_before_provisioning_and_sign_in(self):
+        server = self.server()
+        server.client_info, server.user_agent = LEGACY_CLIENT_INFO, LEGACY_USER_AGENT
+        self.apple.client_info, self.apple.user_agent = main.ANISETTE_MODERN_CLIENT_INFO, main.ANISETTE_MODERN_USER_AGENT
+        with patch.dict(os.environ):
+            os.environ.pop("ALTSERVER_ANISETTE_CLIENT_INFO", None)
+            os.environ.pop("ALTSERVER_ANISETTE_USER_AGENT", None)
+            answer = main.AnisetteV3([server.url], self.state_path).anisette()
+        self.assertEqual((answer["X-MMe-Client-Info"], answer["User-Agent"]),
+                         (main.ANISETTE_MODERN_CLIENT_INFO, main.ANISETTE_MODERN_USER_AGENT))
+        self.assertEqual(len(self.apple.calls), 3)
+
+    def test_resync_goes_to_the_server_that_made_the_data(self):
+        server = self.server()
+        provider = main.AnisetteV3([server.url], self.state_path)
+        first = provider.anisette()
+        provider.anisette(sim="c2ltLWRhdGE=")
+        request = server.header_requests[-1]
+        self.assertEqual(request["sim"], "c2ltLWRhdGE=")
+        self.assertEqual((request["device_id"], request["md_lu"]), (first["X-Mme-Device-Id"], first["X-Apple-I-MD-LU"]))
+        self.assertNotIn("sim", server.header_requests[0])
+
+    def test_provisioning_urls_must_be_apples(self):
+        self.apple.lookup = {"urls": {"midStartProvisioning": "https://evil.example/start", "midFinishProvisioning": FINISH_URL}}
+        with self.assertRaises(main.AnisetteError) as raised:
+            main.AnisetteV3([self.server().url], self.state_path).anisette()
+        self.assertIn("unexpected provisioning URL", str(raised.exception))
 
     def test_next_server_is_used_when_one_is_down(self):
         down = socket.socket()
@@ -270,7 +338,8 @@ class AnisetteV3Tests(unittest.TestCase):
             main.AnisetteV3([server.url], self.state_path).anisette()
         self.assertIn("ADI error -45054", str(raised.exception))
         self.assertIn(server.url, str(raised.exception))
-        self.assertNotIn("adi_pb", json.loads(Path(self.state_path).read_text())[server.url])
+        # Nothing is kept from a provisioning that failed
+        self.assertFalse(Path(self.state_path).exists())
 
     def test_apple_refusing_to_provision_is_reported(self):
         def refuse(method, url, **kwargs):
@@ -311,6 +380,10 @@ class AnisetteBridgeTests(unittest.TestCase):
         response = requests.get(bridge.url, headers={"User-Agent": "Xcode"}, timeout=5)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"X-Apple-I-MD": "otp", "User-Agent": USER_AGENT})
+        provider.anisette.assert_called_with(sim=None)
+        # AltServer asks for a resync with ?sim= (URL encoded)
+        requests.get(bridge.url + "/?sim=c2lt%2BZGF0YQ%3D%3D", timeout=5)
+        provider.anisette.assert_called_with(sim="c2lt+ZGF0YQ==")
 
     def test_failure_is_shown_in_the_terminal(self):
         provider = Mock(anisette=Mock(side_effect=main.AnisetteError("no anisette server worked (x : down)")))
