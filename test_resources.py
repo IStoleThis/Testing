@@ -42,6 +42,9 @@ class ResourceTests(unittest.TestCase):
             {"tag_name": "2.2.0"},
             {"tag_name": "1.0.2"},
         ]
+        if arch in main.PATCHED_ALTSERVER_ARCHS:
+            # The patched AltServer comes from this repository's release, not NyaMisty's latest release
+            del responses[1]
         with patch.object(main, "ARCH", arch), patch.object(
             main.requests, "get", side_effect=[Mock(json=Mock(return_value=r)) for r in responses]
         ):

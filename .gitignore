@@ -2,3 +2,5 @@
 AltServerData
 resource
 version.json
+logs
+__pycache__

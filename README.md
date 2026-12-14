@@ -39,9 +39,18 @@ Anisette server have separate compatibility requirements.
 
 # Usage
 
-`curl https://raw.githubusercontent.com/powenn/AltServer-Linux-PyScript/rewrite/main.py > main.py`
+`curl https://raw.githubusercontent.com/IStoleThis/Testing/rewrite/main.py > main.py`
 
 `python3 main.py`
+
+**Known issues**
+
+- NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022). On iOS 26.4 and later, apps it signs (including AltStore) crash on launch, and on iOS 18 and later it can leave other sideloaded apps unverified. On x86_64 and aarch64 this fork downloads AltServer-Linux rebuilt with the fixes from AltServer-Windows 1.7.4 instead, and replaces an existing v0.0.5 binary on the next start (see [altserver/README.md](altserver/README.md)). Other architectures still get v0.0.5, and the script warns before installing on iOS 26.4 or later there.
+- AltServer keeps its signing certificate in `AltServerData` next to `main.py`. Keep that folder: without it AltServer revokes the existing certificate, and apps signed with it stop launching.
+- Output of AltServer, anisette-server and netmuxd goes to the `logs` folder.
+- If you fork this repository, set `SCRIPT_REPO` at the top of `main.py` to your fork, or the `u` option replaces your `main.py` with this repository's.
+
+To see why an app closes on launch, run `idevicesyslog | grep -iE "altstore|amfi|codesign|signature"` while you open it, or copy the crash reports with `idevicecrashreport -k -e ./crashes` and open the `AltStore-*` one (add `-n` to either over Wi-Fi). A `CODESIGNING` termination or an AMFI message about the signature means the signature was rejected.
 
 **If WiFi refreshing is not working**
 

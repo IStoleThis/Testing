@@ -1,6 +1,11 @@
 import os
+import sys
 import json
+import time
+import atexit
 import shutil
+import signal
+import socket
 import getpass
 import datetime
 import platform
@@ -16,10 +21,36 @@ headers = {'Authorization': 'token ' + GITHUB_API_TOKEN}
 CUSTOM_HEADERS_ENABLED = False
 DEBUGGING = False
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+HTTP_TIMEOUT = 30
+
+# Repository the `u` option updates this script from.
+# If you run a fork, point this at the fork, otherwise an update replaces your main.py with upstream's.
+SCRIPT_REPO = "IStoleThis/Testing"
+SCRIPT_BRANCH = "rewrite"
+
+# AltServer
+# NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022): apps it signs crash on launch on
+# iOS 26.4 and later. This repository builds AltServer-Linux with the ldid from AltServer-Windows 1.7.4 and the iOS 18
+# provisioning profile fix (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
+# RELEASE_TAG in altserver/versions.env. Architectures without a patched build still get v0.0.5.
+ALTSERVER_REPO = "IStoleThis/Testing"
+ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r1"
+PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # ANISETTE-SERVER
 ANISETTE_HOST = "127.0.0.1"
 ANISETTE_PORT = 6969
+# The first start of anisette-server downloads Apple's libraries, which can take a while
+ANISETTE_STARTUP_TIMEOUT = 120
+
+# AltStore
+ALTSTORE_BUNDLE_ID = "com.rileytestut.AltStore"
+
+# iOS versions with known problems in AltServer-Linux v0.0.5 (not in the patched build)
+# - iOS 18: removing free provisioning profiles during install leaves apps unverified (fixed upstream in AltServer 1.7.2)
+# - iOS 26.4: signatures from the bundled ldid are rejected, apps crash on launch (fixed upstream in AltServer 1.7.4)
+IOS_PROFILE_REMOVAL_BREAKS = (18, 0)
+IOS_SIGNATURE_REJECTED = (26, 4)
 
 # ARCH
 ARCH = platform.machine()
@@ -33,6 +64,7 @@ Netmuxd_is_on = True if NETMUXD_IS_AVAILABLE else False
 # DIRECTORY
 CURRENT_DIRECTORY = os.path.dirname(os.path.realpath(__file__))
 RESOURCE_DIRECTORY = os.path.join(CURRENT_DIRECTORY, "resource")
+LOG_DIRECTORY = os.path.join(CURRENT_DIRECTORY, "logs")
 
 # VERSIONS
 """
@@ -40,6 +72,7 @@ Versions will be fetch with FetchVersion()
 """
 Latest_AltServer_Version = ""
 Latest_AltStore_Version = ""
+Latest_AltStore_MinOS = ""
 Latest_Netmuxd_Version = ""
 Latest_Anisette_Server_Version = ""
 Latest_Script_Version = ""
@@ -63,7 +96,7 @@ ANISETTE_SERVER_PATH = os.path.join(RESOURCE_DIRECTORY, "anisette-server")
 Anisette_Server_URL = ""
 
 SCRIPT_PATH = os.path.join(CURRENT_DIRECTORY, "main.py")
-SCRIPT_URL = "https://raw.githubusercontent.com/powenn/AltServer-Linux-PyScript/rewrite/main.py"
+SCRIPT_URL = f"https://raw.githubusercontent.com/{SCRIPT_REPO}/{SCRIPT_BRANCH}/main.py"
 
 # UPDATABLE BOOLS
 """
@@ -82,9 +115,17 @@ Version_Fetched = False
 def getAnswer(text):
     try:
         return input(text)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         print("\nCtrl+C pressed, aborting")
-        exit(-2)
+        sys.exit(-2)
+
+
+def getSecret(text):
+    try:
+        return getpass.getpass(text)
+    except (KeyboardInterrupt, EOFError):
+        print("\nCtrl+C pressed, aborting")
+        sys.exit(-2)
 
 
 def DebugPrint(msg):
@@ -93,30 +134,67 @@ def DebugPrint(msg):
         print(f"[DEBUG] {now}\n== {msg} ==")
 
 
+def UsesPatchedAltServer() -> bool:
+    return ARCH in PATCHED_ALTSERVER_ARCHS
+
+
+def AltServerIsCurrent(version_json) -> bool:
+    # On architectures with a patched build, a binary recorded as anything else (e.g. v0.0.5) gets replaced
+    return not UsesPatchedAltServer() or version_json.get("AltServer") == ALTSERVER_RELEASE
+
+
+def GitHubLatestRelease(repo, optional=False):
+    response = requests.get(f"https://api.github.com/repos/{repo}/releases/latest",
+                            headers=headers if CUSTOM_HEADERS_ENABLED else None, timeout=HTTP_TIMEOUT)
+    if optional and response.status_code == 404:
+        return None
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as error:
+        raise RuntimeError(f"GitHub API request for {repo} failed ({error}). Without a token GitHub allows "
+                           "60 requests per hour; wait a bit or set GITHUB_API_TOKEN") from error
+    release = response.json()
+    if "tag_name" not in release:
+        raise RuntimeError(f"Unexpected GitHub API response for {repo}: {release.get('message', release)}")
+    return release
+
+
 def FetchVersion() -> dict:
     print("Fetching version ...")
 
-    global Latest_AltServer_Version, Latest_AltStore_Version, Latest_Anisette_Server_Version, Latest_Netmuxd_Version, Latest_Script_Version
+    global Latest_AltServer_Version, Latest_AltStore_Version, Latest_AltStore_MinOS, Latest_Anisette_Server_Version, Latest_Netmuxd_Version, Latest_Script_Version
 
-    AltStore_Response = requests.get(
-        "https://cdn.altstore.io/file/altstore/apps.json").json()["apps"][0]["versions"][0]
+    AltStore_Source = requests.get(
+        "https://cdn.altstore.io/file/altstore/apps.json", timeout=HTTP_TIMEOUT)
+    AltStore_Source.raise_for_status()
+    apps = AltStore_Source.json()["apps"]
+    # Pick AltStore by bundle ID instead of trusting the order of apps.json (the beta build is listed right after it)
+    AltStore_App = next((app for app in apps if app.get("bundleIdentifier") == ALTSTORE_BUNDLE_ID), apps[0])
+    AltStore_Response = AltStore_App["versions"][0]
     Latest_AltStore_Version = AltStore_Response["version"]
+    Latest_AltStore_MinOS = AltStore_Response.get("minOSVersion", "")
 
-    Latest_AltServer_Version = requests.get(
-        "https://api.github.com/repos/NyaMisty/AltServer-Linux/releases/latest", headers=headers if CUSTOM_HEADERS_ENABLED else "").json()["tag_name"]
-    Netmuxd_Response = requests.get(
-        "https://api.github.com/repos/jkcoxson/netmuxd/releases/latest", headers=headers if CUSTOM_HEADERS_ENABLED else "")
-    Netmuxd_Response.raise_for_status()
-    Netmuxd_Release = Netmuxd_Response.json()
+    if UsesPatchedAltServer():
+        Latest_AltServer_Version = ALTSERVER_RELEASE
+    else:
+        Latest_AltServer_Version = GitHubLatestRelease("NyaMisty/AltServer-Linux")["tag_name"]
+    Netmuxd_Release = GitHubLatestRelease("jkcoxson/netmuxd")
     Latest_Netmuxd_Version = Netmuxd_Release["tag_name"]
-    Latest_Anisette_Server_Version = requests.get(
-        "https://api.github.com/repos/Dadoum/Provision/releases/latest", headers=headers if CUSTOM_HEADERS_ENABLED else "").json()["tag_name"]
-    Latest_Script_Version = requests.get(
-        "https://api.github.com/repos/powenn/AltServer-Linux-PyScript/releases/latest", headers=headers if CUSTOM_HEADERS_ENABLED else "").json()["tag_name"]
+    Latest_Anisette_Server_Version = GitHubLatestRelease("Dadoum/Provision")["tag_name"]
+    try:
+        # A fork without releases has no "latest" release; that should not stop the script
+        Script_Release = GitHubLatestRelease(SCRIPT_REPO, optional=True)
+        Latest_Script_Version = Script_Release["tag_name"] if Script_Release else ""
+    except RuntimeError as error:
+        print(f"Could not check for script updates : {error}")
+        Latest_Script_Version = ""
 
     global Altserver_URL, AltStore_URL, Netmuxd_URL, Anisette_Server_URL, Version_Fetched
 
-    Altserver_URL = f"https://github.com/NyaMisty/AltServer-Linux/releases/download/{Latest_AltServer_Version}/AltServer-{ARCH}"
+    if UsesPatchedAltServer():
+        Altserver_URL = f"https://github.com/{ALTSERVER_REPO}/releases/download/{ALTSERVER_RELEASE}/AltServer-{ARCH}"
+    else:
+        Altserver_URL = f"https://github.com/NyaMisty/AltServer-Linux/releases/download/{Latest_AltServer_Version}/AltServer-{ARCH}"
     global NETMUXD_IS_AVAILABLE, Netmuxd_is_on
     asset_names = (f"netmuxd-{ARCH}-unknown-linux-gnu.tar.gz", f"{ARCH}-linux-netmuxd")
     asset = next((asset for asset in Netmuxd_Release["assets"]
@@ -174,7 +252,11 @@ def CheckResource():
     resources = [ALTSERVER_PATH, ANISETTE_SERVER_PATH, ALTSTORE_PATH]
     if NETMUXD_IS_AVAILABLE:
         resources.append(NETMUXD_PATH)
-    Resource_Missed = not all(IsValidResource(path) for path in resources)
+    stored_version_json = {}
+    if os.path.exists(VERSION_JSON_PATH):
+        with open(VERSION_JSON_PATH) as version_file:
+            stored_version_json = json.load(version_file)
+    Resource_Missed = not all(IsValidResource(path) for path in resources) or not AltServerIsCurrent(stored_version_json)
     latest_version_json = {}
 
     DebugPrint(f"RESOURCE_MISSED : {Resource_Missed}")
@@ -200,7 +282,9 @@ def CheckResource():
         print("Creating 'resource' directory")
         os.mkdir(RESOURCE_DIRECTORY)
     # AltServer
-    if not IsValidResource(ALTSERVER_PATH):
+    if not IsValidResource(ALTSERVER_PATH) or not AltServerIsCurrent(current_version_json):
+        if IsValidResource(ALTSERVER_PATH):
+            print(f"Replacing AltServer {current_version_json.get('AltServer', 'unknown')} with {Latest_AltServer_Version}")
         print(f"Downloading Altserver {Latest_AltServer_Version}")
         DebugPrint(Altserver_URL)
         DownloadResource(Altserver_URL, ALTSERVER_PATH)
@@ -238,14 +322,14 @@ def CheckResource():
         print("Setting anisette-server permission")
         os.chmod(ANISETTE_SERVER_PATH, 0o755)
 
-    DebugPrint(subprocess.getoutput(f"ls -al {RESOURCE_DIRECTORY}"))
+    DebugPrint(subprocess.run(["ls", "-al", RESOURCE_DIRECTORY], capture_output=True, text=True).stdout)
 
 
 def CheckNetworkConnection() -> bool:
     try:
-        requests.get('http://google.com')
+        requests.head("https://github.com", timeout=10)
         return True
-    except:
+    except requests.RequestException:
         return False
 
 
@@ -255,15 +339,15 @@ def CheckUpdate() -> bool:
     with open(VERSION_JSON_PATH, 'r') as openfile:
         json_data = json.load(openfile)
 
-    Current_Script_Version = json_data["Script"]
-    Current_AltServer_Version = json_data["AltServer"]
-    Current_AltStore_Version = json_data["AltStore"]
-    Current_Netmuxd_Version = json_data["Netmuxd"]
-    Current_Anisette_Server_Version = json_data["Anisette-Server"]
+    Current_Script_Version = json_data.get("Script", "")
+    Current_AltServer_Version = json_data.get("AltServer", "")
+    Current_AltStore_Version = json_data.get("AltStore", "")
+    Current_Netmuxd_Version = json_data.get("Netmuxd", "")
+    Current_Anisette_Server_Version = json_data.get("Anisette-Server", "")
 
     global Script_Is_Updatable, AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable, Anisette_Server_Is_Updatable
     # script
-    if Latest_Script_Version != Current_Script_Version:
+    if Latest_Script_Version and Latest_Script_Version != Current_Script_Version:
         Script_Is_Updatable = True
         print(
             f"Script is updatable , current ver : {Current_Script_Version} , latest ver : {Latest_Script_Version}")
@@ -302,6 +386,24 @@ def RemoveOutdatedResource():
         os.remove(NETMUXD_PATH)
 
 
+def DownloadScript():
+    response = requests.get(SCRIPT_URL, timeout=HTTP_TIMEOUT)
+    response.raise_for_status()
+    source = response.content.decode("utf-8")
+    # Never replace main.py with an error page or a truncated download
+    compile(source, SCRIPT_PATH, "exec")
+    if "def main(" not in source:
+        raise ValueError("downloaded file does not look like main.py")
+    temporary = SCRIPT_PATH + ".part"
+    try:
+        with open(temporary, "w", encoding="utf-8") as output:
+            output.write(source)
+        os.replace(temporary, SCRIPT_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+
 def Update():
     if CheckUpdate():
         answer = getAnswer("Update available, Update now ? (y/n) : ").lower()
@@ -312,67 +414,136 @@ def Update():
             # Update script
             if Script_Is_Updatable:
                 print(
-                    f"Downloading the lastest script [{Latest_Script_Version}] ...")
-                response = requests.get(
-                    "https://raw.githubusercontent.com/powenn/AltServer-Linux-PyScript/rewrite/main.py")
-                open(SCRIPT_PATH, "wb").write(response.content)
-                current_version_json["Script"] = Latest_Script_Version
-                with open(VERSION_JSON_PATH, "w") as outfile:
-                    json.dump(current_version_json, outfile)
+                    f"Downloading the lastest script [{Latest_Script_Version}] from {SCRIPT_REPO} ...")
+                try:
+                    DownloadScript()
+                except (requests.RequestException, UnicodeDecodeError, SyntaxError, ValueError) as error:
+                    print(f"Script update failed, keeping the current main.py : {error}")
+                else:
+                    current_version_json["Script"] = Latest_Script_Version
+                    with open(VERSION_JSON_PATH, "w") as outfile:
+                        json.dump(current_version_json, outfile)
 
-            print("\n\nUpdate done\nYou can find update log in https://github.com/powenn/AltServer-Linux-PyScript/releases\nScript requires restart to apply updates\nUse `e` option to exit the script\n\n")
+            print(f"\n\nUpdate done\nYou can find update log in https://github.com/{SCRIPT_REPO}/releases\nScript requires restart to apply updates\nUse `e` option to exit the script\n\n")
     else:
         print("All resources and script are up to dated :)")
+
+
+def LogPath(name):
+    return os.path.join(LOG_DIRECTORY, name)
+
+
+def StartLogged(args, log_name, **kwargs):
+    """Start a background process with its output in logs/<log_name> and no access to the terminal's input."""
+    os.makedirs(LOG_DIRECTORY, exist_ok=True)
+    with open(LogPath(log_name), "ab") as log:
+        log.write(f"\n=== {datetime.datetime.now().strftime(TIME_FORMAT)} : {' '.join(args)} ===\n".encode())
+        log.flush()
+        return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **kwargs)
+
+
+def StopProcess(process):
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def PortIsOpen(host, port) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 class AnisetteServer:
     def __init__(self, host=ANISETTE_HOST, port=ANISETTE_PORT):
         self.host = host
         self.port = port
+        self.server = None
         os.environ["ALTSERVER_ANISETTE_SERVER"] = f"http://{host}:{port}"
         DebugPrint(os.environ["ALTSERVER_ANISETTE_SERVER"])
-        DebugPrint(f"{ANISETTE_SERVER_PATH} -n {host} -p {port}")
-        self.server = subprocess.Popen(
-            f"{ANISETTE_SERVER_PATH} -n {host} -p {port}", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        if PortIsOpen(host, port):
+            print(f"Something is already listening on {host}:{port}, using it as the anisette server")
+            return
+        self.server = StartLogged([ANISETTE_SERVER_PATH, "-n", host, "-p", str(port)], "anisette-server.log")
+        self.waitUntilReady()
+
+    def waitUntilReady(self):
+        print("Starting anisette-server (the first start downloads Apple's libraries) ...")
+        deadline = time.monotonic() + ANISETTE_STARTUP_TIMEOUT
+        while time.monotonic() < deadline:
+            if self.server.poll() is not None:
+                print(f"anisette-server exited with code {self.server.returncode}, see {LogPath('anisette-server.log')}")
+                return
+            if PortIsOpen(self.host, self.port):
+                print("anisette-server is ready")
+                return
+            time.sleep(1)
+        print(f"anisette-server is not answering yet, sign-in will fail until it does. See {LogPath('anisette-server.log')}")
 
     def kill(self):
-        print(subprocess.getoutput("killall anisette-server"))
+        StopProcess(self.server)
 
 
 class AltServerDaemon:
     def __init__(self):
+        self.altserver = None
         self.start()
 
     def start(self):
-        self.altserver = subprocess.Popen(
-            ALTSERVER_PATH, shell=True)  # ,env=os.environ)
+        # AltServer-Linux keeps its signing certificate in ./AltServerData, relative to its working directory.
+        # Started from another folder it finds no cached certificate, revokes the existing one and makes a new one,
+        # which stops every app signed with the old certificate from launching. Always run it from the script folder.
+        self.altserver = StartLogged([ALTSERVER_PATH], "altserver-daemon.log", cwd=CURRENT_DIRECTORY)
+        print(f"AltServer daemon started, log : {LogPath('altserver-daemon.log')}")
 
     def kill(self):
-        print(subprocess.getoutput("killall AltServer"))
+        StopProcess(self.altserver)
 
     def restart(self):
         self.kill()
         self.start()
 
 
+def PIDsOf(name) -> list:
+    try:
+        return subprocess.run(["pidof", name], capture_output=True, text=True).stdout.split()
+    except FileNotFoundError:
+        return []
+
+
 class Netmuxd:
     def __init__(self):
         if Netmuxd_is_on:
-            if subprocess.getoutput("echo $(pidof usbmuxd)") != "":
-                print(subprocess.getoutput("sudo kill -9 $(pidof usbmuxd)"))
+            self.stopUsbmuxd()
             self.start()
 
+    @staticmethod
+    def stopUsbmuxd():
+        pids = PIDsOf("usbmuxd")
+        if pids:
+            subprocess.run(["sudo", "kill", "-9", *pids])
+
     def start(self):
-        self.netmuxd = subprocess.Popen(f"sudo -b {NETMUXD_PATH}", shell=True)
+        os.makedirs(LOG_DIRECTORY, exist_ok=True)
+        with open(LogPath("netmuxd.log"), "ab") as log:
+            subprocess.run(["sudo", "-b", NETMUXD_PATH], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
     def kill(self):
-        print(subprocess.getoutput("sudo killall netmuxd"))
+        if PIDsOf("netmuxd"):
+            subprocess.run(["sudo", "killall", "netmuxd"])
 
     def switchWiFi(self):
         global Netmuxd_is_on
         Netmuxd_is_on = True
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
-        print(subprocess.getoutput("sudo kill -9 $(pidof usbmuxd)"))
+        self.stopUsbmuxd()
         self.kill()
         self.start()
 
@@ -380,92 +551,159 @@ class Netmuxd:
         global Netmuxd_is_on
         Netmuxd_is_on = False
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
-        print(subprocess.getoutput("sudo usbmuxd"))
+        # Stop netmuxd before starting usbmuxd, both serve /var/run/usbmuxd
         self.kill()
+        subprocess.run(["sudo", "usbmuxd"])
 
 
 def getSUDO():
-    output = ""
-    password = ""
-    if os.geteuid() != 0:
-        while output[:-1] != "0000":
-            password = getpass.getpass("Enter sudo password : ")
-            p = subprocess.Popen("sudo -S echo '0000'", stdin=subprocess.PIPE,
-                             stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True, shell=True)
-            prompt = p.communicate(password + '\n')
-            output = prompt[0]
-        DebugPrint(output[:-1])
+    if os.geteuid() == 0:
+        return
+    # Credentials may still be cached from an earlier sudo
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+        return
+    for _ in range(3):
+        password = getSecret("Enter sudo password : ")
+        result = subprocess.run(["sudo", "-S", "-p", "", "true"], input=password + "\n",
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            return
+        print(f"sudo failed : {result.stderr.strip() or 'wrong password?'}")
+    print("Could not get sudo, which Wi-Fi mode needs to run netmuxd")
+    sys.exit(-1)
+
+
+def ParseVersion(text) -> tuple:
+    parts = []
+    for piece in text.strip().split("."):
+        if not piece.isdigit():
+            break
+        parts.append(int(piece))
+    return tuple(parts)
+
+
+def ListUDIDs(network: bool) -> list:
+    output = subprocess.run(["idevice_id", "-n" if network else "-l"], capture_output=True, text=True).stdout
+    return [line.strip() for line in output.splitlines() if line.strip()]
+
+
+def DeviceValue(udid, network, key) -> str:
+    args = ["ideviceinfo", "-u", udid, "-k", key]
+    if network:
+        args.insert(1, "-n")
+    try:
+        result = subprocess.run(args, capture_output=True, text=True)
+    except FileNotFoundError:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 class iDevice:
-    def __init__(self, name, UDID):
+    def __init__(self, name, UDID, network=False):
         self.name = name
         self.UDID = UDID
+        self.network = network
 
 
 class DeviceManager:
-    def __init__(self, devices=[]):
-        self.devices = devices
+    def __init__(self):
+        self.devices = []
 
     def getDevices(self) -> list[iDevice]:
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
         self.devices = []
-        udids = subprocess.getoutput("idevice_id -n").split(
-            '\n') if Netmuxd_is_on else subprocess.getoutput("idevice_id -l").split('\n')
-        DebugPrint(udids)
-        if udids == ['']:
+        try:
+            found = [(udid, False) for udid in ListUDIDs(network=False)]
+            if Netmuxd_is_on:
+                usb = {udid for udid, _ in found}
+                found += [(udid, True) for udid in ListUDIDs(network=True) if udid not in usb]
+        except FileNotFoundError:
+            print("idevice_id not found, install libimobiledevice-utils (see README)")
+            return self.devices
+        DebugPrint(found)
+        if not found:
             print("No devices found")
-        else:
-            for udid in udids:
-                name = subprocess.getoutput(
-                    f"ideviceinfo -n -u {udid} -k DeviceName") if Netmuxd_is_on else subprocess.getoutput(f"ideviceinfo -u {udid} -k DeviceName")
-                d = iDevice(name=name, UDID=udid)
-                self.devices.append(d)
+        for udid, network in found:
+            name = DeviceValue(udid, network, "DeviceName") or "Unknown device"
+            self.devices.append(iDevice(name=name, UDID=udid, network=network))
         return self.devices
 
 
 class InstallationManager:
     def __init__(self):
-        pass
+        self.selectedDevice = None
+        self.account = ""
+        self.password = ""
+        self.filePath = None
 
     def selectDevice(self, devices: list[iDevice]):
         for i in range(len(devices)):
-            print(f"[{i}] : {devices[i].name} , {devices[i].UDID}")
-        try:
-            index = int(
-                getAnswer("Enter the index of the device for installation : "))
-            self.selectedDevice = devices[index]
-        except:
+            connection = " (Wi-Fi)" if devices[i].network else ""
+            print(f"[{i}] : {devices[i].name} , {devices[i].UDID}{connection}")
+        answer = getAnswer("Enter the index of the device for installation : ").strip()
+        if answer.isdigit() and int(answer) < len(devices):
+            self.selectedDevice = devices[int(answer)]
+        else:
             print("Invalid index")
             self.selectedDevice = None
 
     def getAccount(self):
-        ac = getAnswer("Enter your Apple ID : ")
+        ac = getAnswer("Enter your Apple ID : ").strip()
         self.account = ac
 
     def getPassword(self):
-        pd = getpass.getpass("Enter password of the Apple ID : ")
+        pd = getSecret("Enter password of the Apple ID : ")
         self.password = pd
 
     def selectFile(self):
         answer = getAnswer(
             "Do you want to install AltStore ? (y/n) [n for select your own iPA] : ").lower()
         if answer == 'n':
-            filePath = getAnswer("Enter the absolute path of the file : ")
-            if filePath != "":
-                self.filePath = filePath
-            else:
+            # Terminals add quotes when a file is dragged in, and ~ is not expanded without a shell
+            filePath = os.path.expanduser(getAnswer("Enter the path of the file : ").strip().strip("'\""))
+            if filePath == "":
                 self.filePath = None
                 print("No file path entered")
+            elif not os.path.isfile(filePath):
+                self.filePath = None
+                print(f"File not found : {filePath}")
+            else:
+                self.filePath = os.path.abspath(filePath)
         else:
             self.filePath = ALTSTORE_PATH
 
-    def run(self):
-        subprocess.run(
-            f"{ALTSERVER_PATH} -u {self.selectedDevice.UDID} -a '{self.account}' -p '{self.password}' {self.filePath}", shell=True)
+    def confirmCompatibility(self) -> bool:
+        device = self.selectedDevice
+        version_text = DeviceValue(device.UDID, device.network, "ProductVersion")
+        version = ParseVersion(version_text)
+        if not version:
+            print("Could not read the device's iOS version, skipping compatibility checks")
+            return True
+        print(f"{device.name} is running iOS {version_text}")
+        if self.filePath == ALTSTORE_PATH and Latest_AltStore_MinOS and version < ParseVersion(Latest_AltStore_MinOS):
+            print(f"AltStore {Latest_AltStore_Version} requires iOS {Latest_AltStore_MinOS} or later")
+            return getAnswer("Install anyway ? (y/n) : ").lower() == 'y'
+        if UsesPatchedAltServer():
+            # The patched build carries the iOS 18 and iOS 26.4 fixes
+            return True
+        if version >= IOS_SIGNATURE_REJECTED:
+            print(f"\nWARNING : there is no patched AltServer build for {ARCH}, so this uses AltServer-Linux v0.0.5,\n"
+                  "which signs apps with the ldid from AltServer 1.5 (2022). iOS 26.4 and later reject those\n"
+                  "signatures, so AltStore and other apps installed this way crash on launch.\n")
+            return getAnswer("Install anyway ? (y/n) : ").lower() == 'y'
+        if version >= IOS_PROFILE_REMOVAL_BREAKS:
+            print("Note : with a free Apple ID, AltServer-Linux v0.0.5 removes other free provisioning profiles\n"
+                  "while installing; on iOS 18+ that can leave your other sideloaded apps unverified.")
+        return True
 
-    def getInfo(self) -> str:
-        return [self.selectedDevice.name, self.account, self.password, self.filePath]
+    def run(self):
+        # Pass an argument list, not a shell string, so passwords with quotes and paths with spaces arrive intact.
+        # AltServer-Linux only takes the password as an argument, so it is still visible in `ps` while it runs.
+        subprocess.run([ALTSERVER_PATH, "-u", self.selectedDevice.UDID, "-a", self.account,
+                        "-p", self.password, self.filePath], cwd=CURRENT_DIRECTORY)
+
+    def getInfo(self) -> list:
+        return [self.selectedDevice.name, self.account, "<hidden>", self.filePath]
 
 
 def main():
@@ -474,12 +712,33 @@ def main():
         input("Press enter to exit : ")
         exit(-1)
     CheckResource()
-    CheckUpdate()
+    try:
+        CheckUpdate()
+    except (requests.RequestException, RuntimeError, KeyError, ValueError) as error:
+        print(f"Skipping update check : {error}")
     if NETMUXD_IS_AVAILABLE:
         getSUDO()
     anisetteserver = AnisetteServer()
     netmuxd = Netmuxd()
     altserverdaemon = AltServerDaemon()
+
+    stopped = False
+
+    def stopAll():
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
+        altserverdaemon.kill()
+        anisetteserver.kill()
+        if Netmuxd_is_on:
+            netmuxd.kill()
+
+    # Also stop the background processes on Ctrl+C or when the terminal is closed
+    atexit.register(stopAll)
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, lambda number, frame: sys.exit(128 + number))
+
     device_manager = DeviceManager()
     installaion_manager = InstallationManager()
     print(HELP_MSG)
@@ -498,6 +757,8 @@ def main():
             installaion_manager.selectFile()
             if installaion_manager.filePath == None:
                 continue
+            if not installaion_manager.confirmCompatibility():
+                continue
             DebugPrint(installaion_manager.getInfo())
             installaion_manager.run()
 
@@ -515,10 +776,7 @@ def main():
                 altserverdaemon.restart()
 
         elif option == 'e':
-            altserverdaemon.kill()
-            anisetteserver.kill()
-            if Netmuxd_is_on:
-                netmuxd.kill()
+            stopAll()
             break
 
         elif option == 'h':
@@ -558,8 +816,10 @@ OPTIONS
         Show paired devices
     u, --Update
         Update this script
-        
-For more information: 
+
+Logs of the background processes are in the logs folder next to main.py
+
+For more information:
 https://github.com/powenn/AltServer-Linux-PyScript
 
 """

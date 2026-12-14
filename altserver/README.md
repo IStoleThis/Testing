@@ -1,0 +1,40 @@
+# Patched AltServer-Linux
+
+`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r1` release on x86_64 and aarch64 instead
+of NyaMisty's AltServer-Linux v0.0.5. That release is built from the files in this folder by
+`.github/workflows/build-altserver.yml`.
+
+## Why
+
+AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022) and signs apps with that version's `ldid`.
+iOS 26.4 rejects those signatures, so AltStore and anything else installed with it closes as soon as it opens.
+AltStore fixed this in AltServer for Windows 1.7.4 (March 2026) by replacing `ldid`
+([rileytestut/AltServer-Windows@62a7a2b](https://github.com/rileytestut/AltServer-Windows/commit/62a7a2be90c08e5e4773e6bbba5484e3704e19fd)),
+but AltServer-Linux was never rebuilt.
+
+## What changes
+
+On top of AltServer-Linux `78764512` (`versions.env` pins every source):
+
+- `ldid/ldid.cpp` and `ldid/ldid.hpp` are replaced with the files from AltServer-Windows 1.7.4, byte for byte
+  (checked against the SHA-256 sums in `versions.env`).
+- `patches/upstream/0001-…`: `Signer.cpp` uses the new ldid API, as in 1.7.4, with a `/` path separator for Linux.
+- `patches/upstream/0002-…`: AltServer 1.7.2's fix for apps becoming unverified on iOS 18 (it stops removing
+  provisioning profiles on iOS 18 and later), unchanged from upstream.
+- `patches/altserver-linux/0001-…`: the old ldid needed Windows paths rewritten while building; the new one handles
+  both separators, so the rewrite step only renames `main()`.
+
+The signatures it makes have the structure AltServer 1.7.4 makes: hash agility attributes covering both code
+directories and canonically ordered DER entitlements, where v0.0.5 covered only the SHA-256 code directory.
+
+## Building it yourself
+
+```sh
+bash altserver/prepare.sh /tmp/AltServer-Linux
+docker run --rm -v /tmp/AltServer-Linux:/workdir -w /workdir ghcr.io/nyamisty/altserver_builder_alpine_amd64 \
+    bash -c 'mkdir -p build && cd build && make -f ../Makefile -j"$(nproc)"'
+cp /tmp/AltServer-Linux/build/AltServer-x86_64 resource/AltServer
+```
+
+If you rebuild with different patches, bump `RELEASE_TAG` in `versions.env` and `ALTSERVER_RELEASE` in `main.py`
+together, so existing installs download the new binary.
