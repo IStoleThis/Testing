@@ -258,6 +258,17 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(run.call_args[0][0], [main.NETMUXD_PATH, "--help"])
         self.assertIn("cannot execute binary file", self.output.getvalue())
 
+    def test_netmuxd_that_crashes_with_an_illegal_instruction(self):
+        self.log("")
+        crashed = subprocess.CompletedProcess([], -4, stdout="", stderr="")
+        with patch.object(main, "NetmuxdProcesses", return_value=[]), \
+                patch.object(main.subprocess, "run", return_value=crashed), \
+                patch.object(main, "RequiredGlibc", return_value=None):
+            main.DiagnoseNetmuxd(self.netmuxd)
+        output = self.output.getvalue()
+        self.assertIn("netmuxd crashes with an illegal instruction", output)
+        self.assertIn("was killed by SIGILL (Illegal instruction)", output)
+
     def test_stopped_netmuxd(self):
         self.log("")
         with patch.object(main, "NetmuxdProcesses", return_value=[("321", "Tl", "/home/me/resource/netmuxd")]), \

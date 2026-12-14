@@ -46,9 +46,6 @@ class PatchedAltServerTests(unittest.TestCase):
         if url.endswith("apps.json"):
             return Mock(json=Mock(return_value={"apps": [{"bundleIdentifier": "com.rileytestut.AltStore",
                                                           "versions": [{"version": "2.2.1", "downloadURL": "ipa"}]}]}))
-        if "/repos/jkcoxson/netmuxd/" in url:
-            return Mock(json=Mock(return_value={"tag_name": "v0.4.3", "assets": [
-                {"name": "netmuxd-x86_64-unknown-linux-gnu.tar.gz", "browser_download_url": "netmuxd-url"}]}))
         if f"/repos/{main.SCRIPT_REPO}/" in url:
             return Mock(status_code=404)
         if url.endswith("/AltServer-x86_64"):
