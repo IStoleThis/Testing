@@ -1,6 +1,6 @@
 # Patched AltServer-Linux
 
-`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r2` release on x86_64 and aarch64 instead
+`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r3` release on x86_64 and aarch64 instead
 of NyaMisty's AltServer-Linux v0.0.5. That release is built from the files in this folder by
 `.github/workflows/build-altserver.yml`.
 
@@ -19,6 +19,11 @@ and a smaller client dictionary
 ([rileytestut/AltSign](https://github.com/rileytestut/AltSign) `023265c`, `a6db2d7`, `06c4bdd`; AltServer for
 Windows 1.7.5).
 
+Apple also stopped accepting anisette data made with Apple Music for Android's libraries (Provision's
+anisette-server, which `main.py` used to run) in October 2026: sign-in requests with it get HTTP 503. `main.py` now
+gets anisette data from an anisette v3 server that runs on a Mac and passes it to AltServer, with the matching
+User-Agent, through a small local server (see "ANISETTE" in `main.py`).
+
 ## What changes
 
 On top of AltServer-Linux `78764512` (`versions.env` pins every source):
@@ -30,6 +35,13 @@ On top of AltServer-Linux `78764512` (`versions.env` pins every source):
   provisioning profiles on iOS 18 and later), unchanged from upstream.
 - `patches/upstream/0003-…`: Apple ID sign-in requests sent the way AltSign sends them now (see above), plus a log
   line that explains an HTTP 5xx from Apple.
+- `patches/upstream/0004-…`: the rest of AltSign's sign-in changes from October to December 2026. Requests carry the
+  User-Agent of the client that made the anisette data (AltSign's `authenticationUserAgent`), the token request,
+  code validation and second sign-in use fresh anisette data, and when Apple sends the two-factor code by itself
+  (`hsc` 409 without `au`) AltServer asks for it without requesting another one. Also drops the
+  `Connection: close` header, because cpprestsdk always adds `Connection: Keep-Alive`.
+- `patches/altserver-linux/0002-…`: AltServer-Linux reads that User-Agent from an optional `User-Agent` field of the
+  anisette server's JSON and fetches fresh anisette data between sign-in steps.
 - `patches/altserver-linux/0001-…`: the old ldid needed Windows paths rewritten while building; the new one handles
   both separators, so the rewrite step only renames `main()`.
 

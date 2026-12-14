@@ -28,13 +28,11 @@ class UpdateOptionTests(unittest.TestCase):
             "ALTSTORE_PATH": str(self.root / "AltStore.ipa"),
             "ALTSERVER_PATH": str(self.root / "AltServer"),
             "NETMUXD_PATH": str(self.root / "netmuxd"),
-            "ANISETTE_SERVER_PATH": str(self.root / "anisette-server"),
             "NETMUXD_IS_AVAILABLE": True,
             "Version_Fetched": True,
             "Latest_AltServer_Version": "r1",
             "Latest_AltStore_Version": "2.3.4",
             "Latest_Netmuxd_Version": "v0.4.4",
-            "Latest_Anisette_Server_Version": "2.2.0",
             "AltStore_URL": "https://example.invalid/2_3_4.ipa",
         }.items():
             self.context.enter_context(patch.object(main, name, value))
@@ -85,13 +83,13 @@ class UpdateOptionTests(unittest.TestCase):
             self.assertFalse(main.AltStore_Is_Updatable)
 
     def test_replacing_a_running_program_asks_for_a_restart(self):
-        with patch.object(main, "Latest_Anisette_Server_Version", "2.2.1"), \
-                patch.object(main, "Anisette_Server_URL", "https://example.invalid/anisette-server-x86_64"), \
+        with patch.object(main, "Latest_AltServer_Version", "r2"), \
+                patch.object(main, "Altserver_URL", "https://example.invalid/AltServer-x86_64"), \
                 patch.object(main, "Latest_AltStore_Version", "2.3"), \
                 patch.object(main.requests, "get", return_value=Mock(content=b"\x7fELFnew")):
             main.Update()
-        self.assertEqual((self.root / "anisette-server").stat().st_mode & 0o777, 0o755)
-        self.assertEqual(self.stored()["Anisette-Server"], "2.2.1")
+        self.assertEqual((self.root / "AltServer").stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.stored()["AltServer"], "r2")
         self.assertIn("Restart the script", self.output.getvalue())
 
 

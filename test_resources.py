@@ -22,7 +22,6 @@ class ResourceTests(unittest.TestCase):
             "RESOURCE_DIRECTORY": str(self.root),
             "VERSION_JSON_PATH": str(self.root / "version.json"),
             "ALTSERVER_PATH": str(self.root / "AltServer"),
-            "ANISETTE_SERVER_PATH": str(self.root / "anisette-server"),
             "NETMUXD_PATH": str(self.root / "netmuxd"),
             "ALTSTORE_PATH": str(self.root / "AltStore.ipa"),
             "NETMUXD_IS_AVAILABLE": True,
@@ -39,7 +38,6 @@ class ResourceTests(unittest.TestCase):
             {"apps": [{"versions": [{"version": "2.3", "downloadURL": "ipa"}]}]},
             {"tag_name": "v0.0.5"},
             {"tag_name": "v0.4.3", "assets": assets},
-            {"tag_name": "2.2.0"},
         ]
         if arch in main.PATCHED_ALTSERVER_ARCHS:
             # The patched AltServer comes from this repository's release, not NyaMisty's latest release
@@ -108,7 +106,7 @@ class ResourceTests(unittest.TestCase):
     def test_cached_not_found_is_replaced_before_becoming_executable(self):
         versions = self.fetch_version("x86_64", "netmuxd-x86_64-unknown-linux-gnu.tar.gz")
         Path(main.VERSION_JSON_PATH).write_text(json.dumps(versions))
-        for path in [main.ALTSERVER_PATH, main.ANISETTE_SERVER_PATH]:
+        for path in [main.ALTSERVER_PATH]:
             Path(path).write_bytes(b"\x7fELFexisting")
         Path(main.ALTSTORE_PATH).write_bytes(b"PKexisting")
         Path(main.NETMUXD_PATH).write_bytes(b"Not Found")

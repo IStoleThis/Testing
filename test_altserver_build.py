@@ -32,7 +32,6 @@ class PatchedAltServerTests(unittest.TestCase):
             "RESOURCE_DIRECTORY": str(self.root),
             "VERSION_JSON_PATH": str(self.root / "version.json"),
             "ALTSERVER_PATH": str(self.root / "AltServer"),
-            "ANISETTE_SERVER_PATH": str(self.root / "anisette-server"),
             "NETMUXD_PATH": str(self.root / "netmuxd"),
             "ALTSTORE_PATH": str(self.root / "AltStore.ipa"),
             "NETMUXD_IS_AVAILABLE": True,
@@ -50,8 +49,6 @@ class PatchedAltServerTests(unittest.TestCase):
         if "/repos/jkcoxson/netmuxd/" in url:
             return Mock(json=Mock(return_value={"tag_name": "v0.4.3", "assets": [
                 {"name": "netmuxd-x86_64-unknown-linux-gnu.tar.gz", "browser_download_url": "netmuxd-url"}]}))
-        if "/repos/Dadoum/Provision/" in url:
-            return Mock(json=Mock(return_value={"tag_name": "2.2.0"}))
         if f"/repos/{main.SCRIPT_REPO}/" in url:
             return Mock(status_code=404)
         if url.endswith("/AltServer-x86_64"):
@@ -78,7 +75,7 @@ class PatchedAltServerTests(unittest.TestCase):
     def test_existing_v0_0_5_binary_is_replaced_on_start(self):
         Path(main.VERSION_JSON_PATH).write_text(json.dumps({
             "AltServer": "v0.0.5", "AltStore": "2.2.1", "Netmuxd": "v0.4.3", "Anisette-Server": "2.2.0", "Script": ""}))
-        for path in [main.ALTSERVER_PATH, main.ANISETTE_SERVER_PATH, main.NETMUXD_PATH]:
+        for path in [main.ALTSERVER_PATH, main.NETMUXD_PATH]:
             Path(path).write_bytes(b"\x7fELFold")
         Path(main.ALTSTORE_PATH).write_bytes(b"PKold")
         self.requested = []
@@ -93,11 +90,11 @@ class PatchedAltServerTests(unittest.TestCase):
 
     def test_previous_patched_release_is_replaced_on_start(self):
         # r1 fixed the iOS 26.4 crash but still got HTTP 503 from Apple's sign-in servers
-        self.assertNotEqual(main.ALTSERVER_RELEASE, "altserver-ldid-1.7.4-r1")
+        self.assertNotIn(main.ALTSERVER_RELEASE, ("altserver-ldid-1.7.4-r1", "altserver-ldid-1.7.4-r2"))
         Path(main.VERSION_JSON_PATH).write_text(json.dumps({
             "AltServer": "altserver-ldid-1.7.4-r1", "AltStore": "2.2.1", "Netmuxd": "v0.4.3",
             "Anisette-Server": "2.2.0", "Script": ""}))
-        for path in [main.ALTSERVER_PATH, main.ANISETTE_SERVER_PATH, main.NETMUXD_PATH]:
+        for path in [main.ALTSERVER_PATH, main.NETMUXD_PATH]:
             Path(path).write_bytes(b"\x7fELFold")
         Path(main.ALTSTORE_PATH).write_bytes(b"PKold")
         self.requested = []
@@ -111,7 +108,7 @@ class PatchedAltServerTests(unittest.TestCase):
         Path(main.VERSION_JSON_PATH).write_text(json.dumps({
             "AltServer": main.ALTSERVER_RELEASE, "AltStore": "2.2.1", "Netmuxd": "v0.4.3",
             "Anisette-Server": "2.2.0", "Script": ""}))
-        for path in [main.ALTSERVER_PATH, main.ANISETTE_SERVER_PATH, main.NETMUXD_PATH]:
+        for path in [main.ALTSERVER_PATH, main.NETMUXD_PATH]:
             Path(path).write_bytes(b"\x7fELFcurrent")
         Path(main.ALTSTORE_PATH).write_bytes(b"PKcurrent")
         with patch.object(main.requests, "get", side_effect=AssertionError("no network expected")):

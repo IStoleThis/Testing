@@ -129,6 +129,8 @@ class ScriptUpdateTests(QuietTestCase):
         self.script = self.root / "main.py"
         self.script.write_text("def main():\n    pass\n")
         self.context.enter_context(patch.object(main, "SCRIPT_PATH", str(self.script)))
+        # Which URL main.py comes from is tested in test_self_update.py
+        self.context.enter_context(patch.object(main, "ScriptURL", return_value=main.SCRIPT_URL))
 
     def download(self, content):
         with patch.object(main.requests, "get", return_value=Mock(content=content)):

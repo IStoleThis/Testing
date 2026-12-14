@@ -34,8 +34,8 @@ The Avahi development package provides the unversioned `libdns_sd.so` loaded by
 AltServer. Connect and unlock your device, accept the Trust prompt, and run
 `idevicepair pair` if pairing is needed.
 
-These packages address local dependencies; Apple account authentication and the
-Anisette server have separate compatibility requirements.
+These packages address local dependencies; Apple account authentication has
+separate requirements (see Anisette data below).
 
 # Usage
 
@@ -49,7 +49,8 @@ You only need the `curl` command once. Each time it starts, `main.py` checks thi
 
 - NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022). On iOS 26.4 and later, apps it signs (including AltStore) crash on launch, and on iOS 18 and later it can leave other sideloaded apps unverified. On x86_64 and aarch64 this fork downloads AltServer-Linux rebuilt with the fixes from AltServer-Windows 1.7.4 instead, and replaces an existing v0.0.5 binary on the next start (see [altserver/README.md](altserver/README.md)). Other architectures still get v0.0.5, and the script warns before installing on iOS 26.4 or later there.
 - AltServer keeps its signing certificate in `AltServerData` next to `main.py`. Keep that folder: without it AltServer revokes the existing certificate, and apps signed with it stop launching.
-- Output of AltServer, anisette-server and netmuxd goes to the `logs` folder.
+- Output of AltServer and netmuxd goes to the `logs` folder.
+- **Anisette data.** Apple only accepts sign-ins with anisette data (a device identity and one-time passwords) made on a Mac. Since October 2026 it answers sign-ins with anisette data from Provision's anisette-server, which this script used to run, with HTTP 503. The script now gets anisette data from an anisette v3 server that runs on a Mac (mac-ani.jkcoxson.com, then new.ani.sidestore.io, then ani3.stikstore.app, like iPASide and PlumeImpactor) and passes it to AltServer through a small server on 127.0.0.1. The anisette server never gets your Apple ID, password or verification codes. It sees your IP address, a random identity the script creates once (`resource/anisette-v3.json`) and provisioning data. To use your own anisette v3 server, set `ALTSERVER_ANISETTE_V3_SERVER`.
 - If you fork this repository, set `SCRIPT_REPO` at the top of `main.py` to your fork, or `main.py` updates itself from this repository instead.
 
 To see why an app closes on launch, run `idevicesyslog | grep -iE "altstore|amfi|codesign|signature"` while you open it, or copy the crash reports with `idevicecrashreport -k -e ./crashes` and open the `AltStore-*` one (add `-n` to either over Wi-Fi). A `CODESIGNING` termination or an AMFI message about the signature means the signature was rejected.
@@ -103,6 +104,8 @@ then
 
 [jkcoxson](https://github.com/jkcoxson) for [netmuxd](https://github.com/jkcoxson/netmuxd)
 
-[Dadoum](https://github.com/Dadoum) for [Provision](https://github.com/Dadoum/Provision)
+[Dadoum](https://github.com/Dadoum) for [Provision](https://github.com/Dadoum/Provision) and the anisette v3 protocol
+
+[jkcoxson](https://github.com/jkcoxson), SideStore and StikStore for the Mac anisette servers
 
 [Macley](https://github.com/Macleykun) for testing and figure out avahi-daemon issue

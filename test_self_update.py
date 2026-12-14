@@ -34,8 +34,33 @@ class SelfUpdateTests(unittest.TestCase):
         os.environ.pop("ALTSERVER_SCRIPT_NO_UPDATE", None)
         self.execv = self.context.enter_context(patch.object(main.os, "execv"))
 
-    def serve(self, content):
-        return patch.object(main.requests, "get", return_value=Mock(content=content))
+    COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+    def serve(self, content, commit_answer=None):
+        """Answers the GitHub API's commit lookup with COMMIT and every other URL with content."""
+        self.downloaded = []
+
+        def get(url, **kwargs):
+            if url.startswith("https://api.github.com/"):
+                if isinstance(commit_answer, Exception):
+                    raise commit_answer
+                return Mock(text=(commit_answer or self.COMMIT) + "\n", raise_for_status=Mock())
+            self.downloaded.append(url)
+            return Mock(content=content)
+        return patch.object(main.requests, "get", side_effect=get)
+
+    def test_main_py_comes_from_the_newest_commit(self):
+        # A branch URL can be served from a cache for 5 minutes after a push, a commit URL is always current
+        with self.serve(NEW):
+            main.SelfUpdate()
+        self.assertEqual(self.downloaded, [f"https://raw.githubusercontent.com/{main.SCRIPT_REPO}/{self.COMMIT}/main.py"])
+        self.assertEqual(self.script.read_bytes(), NEW)
+
+    def test_branch_url_is_used_when_the_commit_lookup_fails(self):
+        for answer in [requests.ConnectionError("offline"), "API rate limit exceeded"]:
+            with self.subTest(answer=answer), self.serve(OLD, commit_answer=answer):
+                main.SelfUpdate()
+                self.assertEqual(self.downloaded, [main.SCRIPT_URL])
 
     def test_newer_version_is_installed_and_the_script_restarts(self):
         with self.serve(NEW):

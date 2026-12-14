@@ -1,0 +1,64 @@
+Subject: [PATCH] Pass the anisette server's User-Agent and refresh anisette data during sign-in
+
+AnisetteDataManager reads an optional "User-Agent" field from the anisette server's JSON (main.py's anisette
+bridge sends the one its anisette v3 server reports) and hands it to AppleAPI. main() installs the handler that
+fetches fresh anisette data between sign-in steps. Needs upstream patch 0004.
+---
+diff --git a/src/AltServerMain.cpp b/src/AltServerMain.cpp
+index e169582..ff505ad 100644
+--- a/src/AltServerMain.cpp
++++ b/src/AltServerMain.cpp
+@@ -21,6 +21,8 @@
+ #include "Error.hpp"
+ 
+ #include "AltServerApp.h"
++#include "AnisetteDataManager.h"
++#include "AppleAPI.hpp"
+ 
+ #define odslog(msg) { std::stringstream ss; ss << msg << std::endl; OutputDebugStringA(ss.str().c_str()); }
+ 
+@@ -178,6 +180,12 @@ int main(int argc, char *argv[]) {
+     
+ 	signal(SIGPIPE, SIG_IGN);
+ 
++	// Fresh anisette data for every sign-in step after the first: Apple rejects one-time passwords that were
++	// already used (AltSign anisetteDataRefreshHandler).
++	AppleAPI::getInstance()->setAnisetteDataRefreshHandler([]() {
++		return AnisetteDataManager::instance()->FetchAnisetteData();
++	});
++
+ 	if (installApp) {
+ 		odslog("Installing app...");
+ 		std::shared_ptr<Device> _selectedDevice = std::make_shared<Device>("unknown", udid, Device::Type::All);;
+diff --git a/src/AnisetteDataManager.cpp b/src/AnisetteDataManager.cpp
+index 84ba608..62791df 100644
+--- a/src/AnisetteDataManager.cpp
++++ b/src/AnisetteDataManager.cpp
+@@ -45,6 +45,8 @@ bool AnisetteDataManager::LoadDependencies()
+ 
+ #include <cpprest/json.h>
+ 
++#include "AppleAPI.hpp"
++
+ using namespace web;                        // Common features like URIs.
+ using namespace web::http;                  // Common HTTP functionality
+ using namespace web::http::client;          // HTTP client features
+@@ -138,6 +140,18 @@ std::shared_ptr<AnisetteData> AnisetteDataManager::FetchAnisetteData()
+ 					jsonVal.at("X-Apple-Locale").as_string(),
+ 					jsonVal.at("X-Apple-I-TimeZone").as_string());
+ 				
++				// main.py's anisette bridge also sends the User-Agent of the client that generated the anisette data.
++				// Apple only accepts sign-ins whose User-Agent matches that client (AltSign authenticationUserAgent).
++				if (jsonVal.has_field("User-Agent") && jsonVal.at("User-Agent").is_string())
++				{
++					odslog("User-Agent: " << jsonVal.at("User-Agent").as_string());
++					AppleAPI::getInstance()->setAuthenticationUserAgent(jsonVal.at("User-Agent").as_string());
++				}
++				else
++				{
++					AppleAPI::getInstance()->setAuthenticationUserAgent(std::nullopt);
++				}
++
+ 				//IterateJSONValue();
+ 			});
+ 	
