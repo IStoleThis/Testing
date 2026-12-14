@@ -24,6 +24,12 @@ anisette-server, which `main.py` used to run) in October 2026: sign-in requests 
 gets anisette data from an anisette v3 server that runs on a Mac and passes it to AltServer, with the matching
 User-Agent, through a small local server (see "ANISETTE" in `main.py`).
 
+Some public anisette servers still return the legacy pair `Mac OS X;10.12.6;16G29` and
+`CFNetwork/811.5.4`. When that exact pair is received, `main.py` substitutes a tested modern
+macOS client-info / User-Agent pair before provisioning and sign-in. It leaves other server profiles
+unchanged. To provide a different pair, set both `ALTSERVER_ANISETTE_CLIENT_INFO` and
+`ALTSERVER_ANISETTE_USER_AGENT`; set them together so the two headers remain consistent.
+
 ## What changes
 
 On top of AltServer-Linux `78764512` (`versions.env` pins every source):
