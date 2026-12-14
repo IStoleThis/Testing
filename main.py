@@ -52,6 +52,9 @@ ALTSTORE_BUNDLE_ID = "com.rileytestut.AltStore"
 IOS_PROFILE_REMOVAL_BREAKS = (18, 0)
 IOS_SIGNATURE_REJECTED = (26, 4)
 
+# How long to keep looking when no device is found
+DEVICE_WAIT = 3
+
 # ARCH
 ARCH = platform.machine()
 if ARCH == "armv7l":
@@ -589,15 +592,32 @@ class Netmuxd:
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
         self.stopUsbmuxd()
         self.kill()
+        # Only one program can hold the phone's USB connection, so let the old one finish exiting first
+        WaitForProcessToExit("usbmuxd")
+        WaitForProcessToExit("netmuxd")
         self.start()
 
     def switchTether(self):
         global Netmuxd_is_on
         Netmuxd_is_on = False
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
-        # Stop netmuxd before starting usbmuxd, both serve /var/run/usbmuxd
+        # Stop netmuxd before starting usbmuxd: both serve /var/run/usbmuxd, and netmuxd holds the
+        # phone's USB connection until it has exited
         self.kill()
-        subprocess.run(["sudo", "usbmuxd"])
+        WaitForProcessToExit("netmuxd")
+        os.makedirs(LOG_DIRECTORY, exist_ok=True)
+        # Created here so the log belongs to you; usbmuxd (as root) only appends to it
+        open(LogPath("usbmuxd.log"), "ab").close()
+        subprocess.run(["sudo", "usbmuxd", "--verbose", f"--logfile={LogPath('usbmuxd.log')}"])
+
+
+def WaitForProcessToExit(name, timeout=5) -> bool:
+    deadline = time.monotonic() + timeout
+    while PIDsOf(name):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
 
 
 def WaitForProcess(name, timeout=5) -> bool:
@@ -636,7 +656,7 @@ def SwitchToTether(netmuxd, altserverdaemon):
     if WaitForProcess("usbmuxd"):
         print("Now in USB tethered mode")
     else:
-        print("Switched to USB tethered mode, but usbmuxd is not running. Start it with : sudo usbmuxd")
+        print(f"Switched to USB tethered mode, but usbmuxd is not running. See {LogPath('usbmuxd.log')}")
 
 
 def getSUDO():
@@ -666,8 +686,13 @@ def ParseVersion(text) -> tuple:
 
 
 def ListUDIDs(network: bool) -> list:
-    output = subprocess.run(["idevice_id", "-n" if network else "-l"], capture_output=True, text=True).stdout
-    return [line.strip() for line in output.splitlines() if line.strip()]
+    flag = "-n" if network else "-l"
+    result = subprocess.run(["idevice_id", flag], capture_output=True, text=True)
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout).strip() or f"exit code {result.returncode}"
+        print(f"idevice_id {flag} failed : {message}")
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
 def DeviceValue(udid, network, key) -> str:
@@ -692,20 +717,34 @@ class DeviceManager:
     def __init__(self):
         self.devices = []
 
+    @staticmethod
+    def findUDIDs() -> list:
+        found = [(udid, False) for udid in ListUDIDs(network=False)]
+        if Netmuxd_is_on:
+            usb = {udid for udid, _ in found}
+            found += [(udid, True) for udid in ListUDIDs(network=True) if udid not in usb]
+        return found
+
     def getDevices(self) -> list[iDevice]:
         DebugPrint(f"NETMUXD : {Netmuxd_is_on}")
         self.devices = []
         try:
-            found = [(udid, False) for udid in ListUDIDs(network=False)]
-            if Netmuxd_is_on:
-                usb = {udid for udid, _ in found}
-                found += [(udid, True) for udid in ListUDIDs(network=True) if udid not in usb]
+            found = self.findUDIDs()
+            # A phone shows up a moment after it is plugged in or after switching modes
+            deadline = time.monotonic() + DEVICE_WAIT
+            while not found and time.monotonic() < deadline:
+                time.sleep(1)
+                found = self.findUDIDs()
         except FileNotFoundError:
             print("idevice_id not found, install libimobiledevice-utils (see README)")
             return self.devices
         DebugPrint(found)
         if not found:
-            print("No devices found")
+            mode = "Wi-Fi" if Netmuxd_is_on else "USB tethered"
+            muxer = "netmuxd" if Netmuxd_is_on else "usbmuxd"
+            print(f"No devices found ({mode} mode)\n"
+                  "Unlock the phone and check that it shows up in `lsusb`. If you just switched modes, unplug it and\n"
+                  f"plug it back in. Details are in {LogPath(muxer + '.log')}")
         for udid, network in found:
             name = DeviceValue(udid, network, "DeviceName") or "Unknown device"
             self.devices.append(iDevice(name=name, UDID=udid, network=network))
