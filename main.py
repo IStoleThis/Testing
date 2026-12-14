@@ -560,6 +560,45 @@ class Netmuxd:
         subprocess.run(["sudo", "usbmuxd"])
 
 
+def WaitForProcess(name, timeout=5) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        if PIDsOf(name):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def SwitchToWiFi(netmuxd, altserverdaemon):
+    if not NETMUXD_IS_AVAILABLE:
+        print(f"Wi-Fi mode needs netmuxd, which is not available for {ARCH}. Staying in USB tethered mode")
+        return
+    if Netmuxd_is_on:
+        print("Already in Wi-Fi mode")
+        return
+    print("Switching from USB tethered mode to Wi-Fi mode ...")
+    netmuxd.switchWiFi()
+    altserverdaemon.restart()
+    if WaitForProcess("netmuxd"):
+        print("Now in Wi-Fi mode")
+    else:
+        print(f"Switched to Wi-Fi mode, but netmuxd is not running. See {LogPath('netmuxd.log')}")
+
+
+def SwitchToTether(netmuxd, altserverdaemon):
+    if not Netmuxd_is_on:
+        print("Already in USB tethered mode")
+        return
+    print("Switching from Wi-Fi mode to USB tethered mode ...")
+    netmuxd.switchTether()
+    altserverdaemon.restart()
+    if WaitForProcess("usbmuxd"):
+        print("Now in USB tethered mode")
+    else:
+        print("Switched to USB tethered mode, but usbmuxd is not running. Start it with : sudo usbmuxd")
+
+
 def getSUDO():
     if os.geteuid() == 0:
         return
@@ -767,17 +806,10 @@ def main():
             installaion_manager.run()
 
         elif option == 'w':
-            if NETMUXD_IS_AVAILABLE:
-                if not Netmuxd_is_on:
-                    netmuxd.switchWiFi()
-                    altserverdaemon.restart()
-            else:
-                print(f"Netmuxd does not support arch : {ARCH}")
+            SwitchToWiFi(netmuxd, altserverdaemon)
 
         elif option == 't':
-            if Netmuxd_is_on:
-                netmuxd.switchTether()
-                altserverdaemon.restart()
+            SwitchToTether(netmuxd, altserverdaemon)
 
         elif option == 'e':
             stopAll()
