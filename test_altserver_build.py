@@ -91,6 +91,22 @@ class PatchedAltServerTests(unittest.TestCase):
                           and not url.endswith("apps.json")], [main.Altserver_URL])
         self.assertIn("Replacing AltServer v0.0.5", self.output.getvalue())
 
+    def test_previous_patched_release_is_replaced_on_start(self):
+        # r1 fixed the iOS 26.4 crash but still got HTTP 503 from Apple's sign-in servers
+        self.assertNotEqual(main.ALTSERVER_RELEASE, "altserver-ldid-1.7.4-r1")
+        Path(main.VERSION_JSON_PATH).write_text(json.dumps({
+            "AltServer": "altserver-ldid-1.7.4-r1", "AltStore": "2.2.1", "Netmuxd": "v0.4.3",
+            "Anisette-Server": "2.2.0", "Script": ""}))
+        for path in [main.ALTSERVER_PATH, main.ANISETTE_SERVER_PATH, main.NETMUXD_PATH]:
+            Path(path).write_bytes(b"\x7fELFold")
+        Path(main.ALTSTORE_PATH).write_bytes(b"PKold")
+        self.requested = []
+        with patch.object(main.requests, "get", self.fake_get):
+            main.CheckResource()
+        self.assertEqual(Path(main.ALTSERVER_PATH).read_bytes(), b"\x7fELFpatched")
+        self.assertEqual(json.loads(Path(main.VERSION_JSON_PATH).read_text())["AltServer"], main.ALTSERVER_RELEASE)
+        self.assertIn(f"Replacing AltServer altserver-ldid-1.7.4-r1 with {main.ALTSERVER_RELEASE}", self.output.getvalue())
+
     def test_current_patched_binary_is_left_alone(self):
         Path(main.VERSION_JSON_PATH).write_text(json.dumps({
             "AltServer": main.ALTSERVER_RELEASE, "AltStore": "2.2.1", "Netmuxd": "v0.4.3",
