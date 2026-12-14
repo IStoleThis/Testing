@@ -1,0 +1,81 @@
+name: Build patched AltServer
+
+# Builds NyaMisty/AltServer-Linux with the ldid from AltServer-Windows 1.7.4 (fixes apps crashing on
+# launch on iOS 26.4+) and publishes the binaries as a release that main.py downloads.
+
+on:
+  push:
+    paths:
+      - "altserver/**"
+      - ".github/workflows/build-altserver.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            image: ghcr.io/nyamisty/altserver_builder_alpine_amd64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: ghcr.io/nyamisty/altserver_builder_alpine_aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and patch AltServer-Linux
+        run: bash altserver/prepare.sh "$RUNNER_TEMP/AltServer-Linux"
+
+      - name: Build
+        run: |
+          docker pull ${{ matrix.image }}
+          docker run --rm -v "$RUNNER_TEMP/AltServer-Linux:/workdir" -w /workdir ${{ matrix.image }} \
+            bash -c 'mkdir -p build && cd build && make -f ../Makefile -j"$(nproc)"'
+          cp "$RUNNER_TEMP/AltServer-Linux/build/AltServer-${{ matrix.arch }}" .
+          chmod +x AltServer-${{ matrix.arch }}
+
+      - name: Check the binary
+        run: |
+          file AltServer-${{ matrix.arch }}
+          ./AltServer-${{ matrix.arch }} -h | tee help.txt || true
+          grep -q "Usage:" help.txt
+          # Present only in the ldid from AltServer 1.7.4
+          grep -q "missing path separator on" AltServer-${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AltServer-${{ matrix.arch }}
+          path: AltServer-${{ matrix.arch }}
+
+  release:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source altserver/versions.env
+          test -f dist/AltServer-x86_64
+          (cd dist && sha256sum AltServer-* > SHA256SUMS && cat SHA256SUMS)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --prerelease \
+              --title "AltServer-Linux with the iOS 26.4 signing fix ($RELEASE_TAG)" \
+              --notes "AltServer-Linux ($ALTSERVER_LINUX_COMMIT) built with the ldid from AltServer-Windows 1.7.4 ($ALTSERVER_WINDOWS_COMMIT) and the iOS 18 provisioning profile fix. Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from altserver/ in this repository."
+          fi

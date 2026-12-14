@@ -1,0 +1,55 @@
+Subject: [PATCH] Use the ldid from AltServer 1.7.4 in Signer
+
+AltServer-Windows 1.7.4 replaced ldid to fix invalid code signatures on iOS 26.4
+(rileytestut/AltServer-Windows@62a7a2b). The new ldid takes a Progress object instead
+of two callbacks and needs the bundle path to end with a separator. Upstream appends
+"\\" for Windows; Linux needs "/".
+
+Applies to upstream_repo (AltServer-Windows 1.5.0) in NyaMisty/AltServer-Linux.
+---
+diff --git a/AltSign/Signer.cpp b/AltSign/Signer.cpp
+index 374fddb..cc4d6be 100755
+--- a/AltSign/Signer.cpp
++++ b/AltSign/Signer.cpp
+@@ -274,8 +274,24 @@ void Signer::SignApp(std::string path, std::vector<std::shared_ptr<ProvisioningP
+ 		}
+         
+         // Sign application
+-        ldid::DiskFolder appBundle(app.path());
++        // ldid (AltServer 1.7.4) expects the folder path to end with a separator
++        ldid::DiskFolder appBundle(app.path() + "/");
+         std::string key = CertificatesContent(this->certificate());
++
++        struct ALTProgress : ldid::Progress
++        {
++            void operator()(const std::string& value) const override
++            {
++                odslog("Signing: " << value);
++            }
++
++            void operator()(double value) const override
++            {
++                odslog("Signing Progress: " << value);
++            }
++        };
++
++        ALTProgress altProgress;
+         
+         ldid::Sign("", appBundle, key, "",
+                    ldid::fun([&](const std::string &path, const std::string &binaryEntitlements) -> std::string {
+@@ -292,14 +308,7 @@ void Signer::SignApp(std::string path, std::vector<std::shared_ptr<ProvisioningP
+ 
+             auto entitlements = entitlementsByFilepath[filepath];
+             return entitlements;
+-        }),
+-                   ldid::fun([&](const std::string &string) {
+-			odslog("Signing: " << string);
+-//            progress.completedUnitCount += 1;
+-        }),
+-                   ldid::fun([&](const double signingProgress) {
+-			odslog("Signing Progress: " << signingProgress);
+-        }));
++        }), altProgress);
+         
+         // Zip app back up.
+         if (ipaPath.has_value())

@@ -1,0 +1,29 @@
+diff --git a/makefiles/AltSign-build/rewrite_ldid_source.py b/makefiles/AltSign-build/rewrite_ldid_source.py
+index 20f208d..b8e1b16 100644
+--- a/makefiles/AltSign-build/rewrite_ldid_source.py
++++ b/makefiles/AltSign-build/rewrite_ldid_source.py
+@@ -1,6 +1,10 @@
+ #!/usr/bin/python3
+ 
+-import re
++# ldid from AltServer-Windows 1.7.4 handles both '/' and '\\' path separators and uses
++# POSIX APIs outside of Windows, so the old backslash rewrites (which would also mangle
++# its regular expressions) are no longer needed. Only rename main() so it does not clash
++# with AltServer's own.
++
+ import sys
+ 
+ F = sys.argv[1]
+@@ -8,10 +12,6 @@ F = sys.argv[1]
+ with open(F, 'rb') as f:
+     content = f.read()
+ 
+-content = content.replace(br'\\\\', br'/') # c escape + regex escape = 2*2
+-content = content.replace(br'\\', br'/')
+-content = re.sub(br'/(\.[A-Za-z])', br'\\\\\1', content)
+-
+ content = content.replace(br'int main(', br'int __main(')
+ 
+-sys.stdout.buffer.write(content)
+\ No newline at end of file
++sys.stdout.buffer.write(content)

@@ -25,8 +25,17 @@ HTTP_TIMEOUT = 30
 
 # Repository the `u` option updates this script from.
 # If you run a fork, point this at the fork, otherwise an update replaces your main.py with upstream's.
-SCRIPT_REPO = "powenn/AltServer-Linux-PyScript"
+SCRIPT_REPO = "IStoleThis/Testing"
 SCRIPT_BRANCH = "rewrite"
+
+# AltServer
+# NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022): apps it signs crash on launch on
+# iOS 26.4 and later. This repository builds AltServer-Linux with the ldid from AltServer-Windows 1.7.4 and the iOS 18
+# provisioning profile fix (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
+# RELEASE_TAG in altserver/versions.env. Architectures without a patched build still get v0.0.5.
+ALTSERVER_REPO = "IStoleThis/Testing"
+ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r1"
+PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # ANISETTE-SERVER
 ANISETTE_HOST = "127.0.0.1"
@@ -37,7 +46,7 @@ ANISETTE_STARTUP_TIMEOUT = 120
 # AltStore
 ALTSTORE_BUNDLE_ID = "com.rileytestut.AltStore"
 
-# iOS versions with known problems in AltServer-Linux v0.0.5, which is built on AltServer-Windows 1.5.0 (2022)
+# iOS versions with known problems in AltServer-Linux v0.0.5 (not in the patched build)
 # - iOS 18: removing free provisioning profiles during install leaves apps unverified (fixed upstream in AltServer 1.7.2)
 # - iOS 26.4: signatures from the bundled ldid are rejected, apps crash on launch (fixed upstream in AltServer 1.7.4)
 IOS_PROFILE_REMOVAL_BREAKS = (18, 0)
@@ -125,9 +134,20 @@ def DebugPrint(msg):
         print(f"[DEBUG] {now}\n== {msg} ==")
 
 
-def GitHubLatestRelease(repo) -> dict:
+def UsesPatchedAltServer() -> bool:
+    return ARCH in PATCHED_ALTSERVER_ARCHS
+
+
+def AltServerIsCurrent(version_json) -> bool:
+    # On architectures with a patched build, a binary recorded as anything else (e.g. v0.0.5) gets replaced
+    return not UsesPatchedAltServer() or version_json.get("AltServer") == ALTSERVER_RELEASE
+
+
+def GitHubLatestRelease(repo, optional=False):
     response = requests.get(f"https://api.github.com/repos/{repo}/releases/latest",
                             headers=headers if CUSTOM_HEADERS_ENABLED else None, timeout=HTTP_TIMEOUT)
+    if optional and response.status_code == 404:
+        return None
     try:
         response.raise_for_status()
     except requests.HTTPError as error:
@@ -154,20 +174,27 @@ def FetchVersion() -> dict:
     Latest_AltStore_Version = AltStore_Response["version"]
     Latest_AltStore_MinOS = AltStore_Response.get("minOSVersion", "")
 
-    Latest_AltServer_Version = GitHubLatestRelease("NyaMisty/AltServer-Linux")["tag_name"]
+    if UsesPatchedAltServer():
+        Latest_AltServer_Version = ALTSERVER_RELEASE
+    else:
+        Latest_AltServer_Version = GitHubLatestRelease("NyaMisty/AltServer-Linux")["tag_name"]
     Netmuxd_Release = GitHubLatestRelease("jkcoxson/netmuxd")
     Latest_Netmuxd_Version = Netmuxd_Release["tag_name"]
     Latest_Anisette_Server_Version = GitHubLatestRelease("Dadoum/Provision")["tag_name"]
     try:
-        Latest_Script_Version = GitHubLatestRelease(SCRIPT_REPO)["tag_name"]
-    except RuntimeError as error:
         # A fork without releases has no "latest" release; that should not stop the script
+        Script_Release = GitHubLatestRelease(SCRIPT_REPO, optional=True)
+        Latest_Script_Version = Script_Release["tag_name"] if Script_Release else ""
+    except RuntimeError as error:
         print(f"Could not check for script updates : {error}")
         Latest_Script_Version = ""
 
     global Altserver_URL, AltStore_URL, Netmuxd_URL, Anisette_Server_URL, Version_Fetched
 
-    Altserver_URL = f"https://github.com/NyaMisty/AltServer-Linux/releases/download/{Latest_AltServer_Version}/AltServer-{ARCH}"
+    if UsesPatchedAltServer():
+        Altserver_URL = f"https://github.com/{ALTSERVER_REPO}/releases/download/{ALTSERVER_RELEASE}/AltServer-{ARCH}"
+    else:
+        Altserver_URL = f"https://github.com/NyaMisty/AltServer-Linux/releases/download/{Latest_AltServer_Version}/AltServer-{ARCH}"
     global NETMUXD_IS_AVAILABLE, Netmuxd_is_on
     asset_names = (f"netmuxd-{ARCH}-unknown-linux-gnu.tar.gz", f"{ARCH}-linux-netmuxd")
     asset = next((asset for asset in Netmuxd_Release["assets"]
@@ -225,7 +252,11 @@ def CheckResource():
     resources = [ALTSERVER_PATH, ANISETTE_SERVER_PATH, ALTSTORE_PATH]
     if NETMUXD_IS_AVAILABLE:
         resources.append(NETMUXD_PATH)
-    Resource_Missed = not all(IsValidResource(path) for path in resources)
+    stored_version_json = {}
+    if os.path.exists(VERSION_JSON_PATH):
+        with open(VERSION_JSON_PATH) as version_file:
+            stored_version_json = json.load(version_file)
+    Resource_Missed = not all(IsValidResource(path) for path in resources) or not AltServerIsCurrent(stored_version_json)
     latest_version_json = {}
 
     DebugPrint(f"RESOURCE_MISSED : {Resource_Missed}")
@@ -251,7 +282,9 @@ def CheckResource():
         print("Creating 'resource' directory")
         os.mkdir(RESOURCE_DIRECTORY)
     # AltServer
-    if not IsValidResource(ALTSERVER_PATH):
+    if not IsValidResource(ALTSERVER_PATH) or not AltServerIsCurrent(current_version_json):
+        if IsValidResource(ALTSERVER_PATH):
+            print(f"Replacing AltServer {current_version_json.get('AltServer', 'unknown')} with {Latest_AltServer_Version}")
         print(f"Downloading Altserver {Latest_AltServer_Version}")
         DebugPrint(Altserver_URL)
         DownloadResource(Altserver_URL, ALTSERVER_PATH)
@@ -650,11 +683,13 @@ class InstallationManager:
         if self.filePath == ALTSTORE_PATH and Latest_AltStore_MinOS and version < ParseVersion(Latest_AltStore_MinOS):
             print(f"AltStore {Latest_AltStore_Version} requires iOS {Latest_AltStore_MinOS} or later")
             return getAnswer("Install anyway ? (y/n) : ").lower() == 'y'
+        if UsesPatchedAltServer():
+            # The patched build carries the iOS 18 and iOS 26.4 fixes
+            return True
         if version >= IOS_SIGNATURE_REJECTED:
-            print("\nWARNING : AltServer-Linux v0.0.5 signs apps with the ldid from AltServer 1.5 (2022).\n"
-                  "iOS 26.4 and later reject those signatures, so AltStore and other apps installed this way\n"
-                  "crash on launch. Upstream fixed this in AltServer 1.7.4 by updating ldid; AltServer-Linux\n"
-                  "has not been updated. This only works if resource/AltServer is a build with the newer ldid.\n")
+            print(f"\nWARNING : there is no patched AltServer build for {ARCH}, so this uses AltServer-Linux v0.0.5,\n"
+                  "which signs apps with the ldid from AltServer 1.5 (2022). iOS 26.4 and later reject those\n"
+                  "signatures, so AltStore and other apps installed this way crash on launch.\n")
             return getAnswer("Install anyway ? (y/n) : ").lower() == 'y'
         if version >= IOS_PROFILE_REMOVAL_BREAKS:
             print("Note : with a free Apple ID, AltServer-Linux v0.0.5 removes other free provisioning profiles\n"

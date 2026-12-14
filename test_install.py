@@ -67,21 +67,28 @@ class InstallCommandTests(QuietTestCase):
 
 
 class CompatibilityTests(QuietTestCase):
-    def check(self, ios, answer="n", file_path=None):
+    def check(self, ios, answer="n", file_path=None, arch="armv7"):
         manager = main.InstallationManager()
         manager.selectedDevice = main.iDevice("iPhone", "UDID")
         manager.filePath = file_path or main.ALTSTORE_PATH
         prompt = Mock(return_value=answer)
         with patch.object(main, "DeviceValue", return_value=ios), patch.object(main, "getAnswer", prompt), \
-                patch.object(main, "Latest_AltStore_MinOS", "14.0"), patch.object(main, "Latest_AltStore_Version", "2.2.1"):
+                patch.object(main, "Latest_AltStore_MinOS", "14.0"), patch.object(main, "Latest_AltStore_Version", "2.2.1"), \
+                patch.object(main, "ARCH", arch):
             result = manager.confirmCompatibility()
         return result, prompt.called
 
-    def test_ios_26_4_and_later_needs_confirmation(self):
+    def test_ios_26_4_and_later_needs_confirmation_with_v0_0_5(self):
         for ios in ["26.4", "26.4.1", "27.0"]:
             with self.subTest(ios=ios):
                 self.assertEqual(self.check(ios, answer="n"), (False, True))
                 self.assertEqual(self.check(ios, answer="y"), (True, True))
+
+    def test_patched_build_installs_on_ios_26_4_and_later_without_prompt(self):
+        for arch in main.PATCHED_ALTSERVER_ARCHS:
+            for ios in ["26.4", "26.4.1", "27.0", "18.2"]:
+                with self.subTest(arch=arch, ios=ios):
+                    self.assertEqual(self.check(ios, arch=arch), (True, False))
 
     def test_older_ios_installs_without_prompt(self):
         for ios in ["17.5.1", "18.2", "26.3.1"]:
@@ -147,10 +154,9 @@ class ScriptUpdateTests(QuietTestCase):
                 {"bundleIdentifier": "com.rileytestut.AltStore.Beta", "versions": [{"version": "beta", "downloadURL": "beta.ipa"}]},
                 {"bundleIdentifier": "com.rileytestut.AltStore", "versions": [{"version": "2.2.1", "downloadURL": "2_2_1.ipa", "minOSVersion": "14.0"}]},
             ]})),
-            Mock(json=Mock(return_value={"tag_name": "v0.0.5"})),
             Mock(json=Mock(return_value={"tag_name": "v0.4.3", "assets": []})),
             Mock(json=Mock(return_value={"tag_name": "2.2.0"})),
-            Mock(raise_for_status=Mock(side_effect=requests.HTTPError("404 Not Found"))),
+            Mock(status_code=404, raise_for_status=Mock(side_effect=requests.HTTPError("404 Not Found"))),
         ]
         with patch.object(main.requests, "get", side_effect=responses), patch.object(main, "ARCH", "x86_64"), \
                 patch.object(main, "NETMUXD_IS_AVAILABLE", True), patch.object(main, "Netmuxd_is_on", True):
@@ -159,6 +165,7 @@ class ScriptUpdateTests(QuietTestCase):
             self.assertEqual(main.Latest_AltStore_MinOS, "14.0")
         self.assertEqual(versions["AltStore"], "2.2.1")
         self.assertEqual(versions["Script"], "")
+        self.assertNotIn("Could not check", self.output.getvalue())
 
 
 class BackgroundProcessTests(QuietTestCase):

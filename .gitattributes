@@ -1,0 +1,2 @@
+# Keep CRLF line endings in the upstream patches byte-for-byte
+altserver/patches/** -text
