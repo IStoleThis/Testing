@@ -50,6 +50,14 @@ ALTSERVER_REPO = "IStoleThis/Testing"
 ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r4"
 PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
+# NETMUXD
+# netmuxd's own x86_64 release crashes with "Illegal instruction" before it prints anything on processors without AVX
+# (Atom, Celeron, Pentium Silver, and Core processors older than Haswell) and needs glibc 2.38 or newer. This
+# repository builds the same version as static binaries that start on any x86-64 or ARMv8 processor (see the netmuxd
+# folder) and publishes them as a release. Keep NETMUXD_RELEASE equal to RELEASE_TAG in netmuxd/versions.env.
+NETMUXD_REPO = "IStoleThis/Testing"
+NETMUXD_RELEASE = "netmuxd-v0.4.4-r1"
+
 # ANISETTE
 # Apple signs you in only with "anisette" data (a device identity and one-time passwords) that a Mac made. Since
 # October 2026 it refuses anisette data made with Apple Music for Android's libraries, which is what Provision's
@@ -141,7 +149,7 @@ WIFI_DISCOVERY_WAIT = 15
 ARCH = platform.machine()
 if ARCH == "armv7l":
     ARCH = "armv7"
-NETMUXD_AVAILABLE_ARCHS = ("x86_64", "aarch64", "armv7")
+NETMUXD_AVAILABLE_ARCHS = ("x86_64", "aarch64")
 NETMUXD_IS_AVAILABLE = ARCH in NETMUXD_AVAILABLE_ARCHS
 Netmuxd_is_on = True if NETMUXD_IS_AVAILABLE else False
 
@@ -260,8 +268,7 @@ def FetchVersion() -> dict:
         Latest_AltServer_Version = ALTSERVER_RELEASE
     else:
         Latest_AltServer_Version = GitHubLatestRelease("NyaMisty/AltServer-Linux")["tag_name"]
-    Netmuxd_Release = GitHubLatestRelease("jkcoxson/netmuxd")
-    Latest_Netmuxd_Version = Netmuxd_Release["tag_name"]
+    Latest_Netmuxd_Version = NETMUXD_RELEASE
 
     global Altserver_URL, AltStore_URL, Netmuxd_URL, Version_Fetched
 
@@ -269,15 +276,9 @@ def FetchVersion() -> dict:
         Altserver_URL = f"https://github.com/{ALTSERVER_REPO}/releases/download/{ALTSERVER_RELEASE}/AltServer-{ARCH}"
     else:
         Altserver_URL = f"https://github.com/NyaMisty/AltServer-Linux/releases/download/{Latest_AltServer_Version}/AltServer-{ARCH}"
-    global NETMUXD_IS_AVAILABLE, Netmuxd_is_on
-    asset_names = (f"netmuxd-{ARCH}-unknown-linux-gnu.tar.gz", f"{ARCH}-linux-netmuxd")
-    asset = next((asset for asset in Netmuxd_Release["assets"]
-                  if asset["name"] in asset_names), None)
-    Netmuxd_URL = asset["browser_download_url"] if asset else ""
-    if NETMUXD_IS_AVAILABLE and asset is None:
-        print(f"No netmuxd release asset for {ARCH}; using USB tethered mode")
-        NETMUXD_IS_AVAILABLE = False
-        Netmuxd_is_on = False
+    # Only built for NETMUXD_AVAILABLE_ARCHS; other architectures use USB tethered mode
+    Netmuxd_URL = (f"https://github.com/{NETMUXD_REPO}/releases/download/{NETMUXD_RELEASE}/"
+                   f"netmuxd-{ARCH}-unknown-linux-musl.tar.gz") if NETMUXD_IS_AVAILABLE else ""
     AltStore_URL = AltStore_Response["downloadURL"]
 
     Version_Fetched = True
@@ -1547,6 +1548,14 @@ def NetmuxdMessages(log_text, only_discovery=False) -> list:
     return lines
 
 
+def SignalDescription(number) -> str:
+    """For example "was killed by SIGILL (Illegal instruction)"."""
+    try:
+        return f"was killed by {signal.Signals(number).name} ({signal.strsignal(number)})"
+    except ValueError:
+        return f"was killed by signal {number}"
+
+
 def DiagnoseNetmuxd(netmuxd):
     """Prints why netmuxd isn't answering: whether it runs, in which state, and what it wrote to its log."""
     processes = NetmuxdProcesses()
@@ -1557,8 +1566,13 @@ def DiagnoseNetmuxd(netmuxd):
             # Nothing in the log, so see whether it can run on this system at all
             try:
                 result = subprocess.run([NETMUXD_PATH, "--help"], capture_output=True, text=True, timeout=10)
-                if result.returncode != 0:
+                if result.returncode < 0:
+                    output = (result.stderr + result.stdout).strip() or f"netmuxd --help {SignalDescription(-result.returncode)}"
+                elif result.returncode != 0:
                     output = (result.stderr + result.stdout).strip() or f"exit code {result.returncode}"
+                if result.returncode == -signal.SIGILL:
+                    print("netmuxd crashes with an illegal instruction: this netmuxd build uses processor instructions "
+                          "this computer's processor doesn't have.")
             except (OSError, subprocess.TimeoutExpired) as error:
                 output = str(error)
     for pid, state, args in processes:

@@ -30,21 +30,17 @@ class ResourceTests(unittest.TestCase):
         }.items():
             self.context.enter_context(patch.object(main, name, value))
 
-    def fetch_version(self, arch, asset_name):
-        assets = ([{"name": asset_name,
-                    "browser_download_url": "https://example.invalid/" + asset_name}]
-                  if asset_name else [])
+    def fetch_version(self, arch):
         responses = [
             {"apps": [{"versions": [{"version": "2.3", "downloadURL": "ipa"}]}]},
             {"tag_name": "v0.0.5"},
-            {"tag_name": "v0.4.3", "assets": assets},
         ]
         if arch in main.PATCHED_ALTSERVER_ARCHS:
             # The patched AltServer comes from this repository's release, not NyaMisty's latest release
             del responses[1]
-        with patch.object(main, "ARCH", arch), patch.object(
-            main.requests, "get", side_effect=[Mock(json=Mock(return_value=r)) for r in responses]
-        ):
+        with patch.object(main, "ARCH", arch), \
+                patch.object(main, "NETMUXD_IS_AVAILABLE", arch in main.NETMUXD_AVAILABLE_ARCHS), \
+                patch.object(main.requests, "get", side_effect=[Mock(json=Mock(return_value=r)) for r in responses]):
             return main.FetchVersion()
 
     @staticmethod
@@ -58,18 +54,32 @@ class ResourceTests(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(content))
         return output.getvalue()
 
-    def test_current_and_legacy_release_assets(self):
-        for arch, name in [("x86_64", "netmuxd-x86_64-unknown-linux-gnu.tar.gz"),
-                           ("aarch64", "aarch64-linux-netmuxd")]:
-            with self.subTest(name=name):
-                self.fetch_version(arch, name)
-                self.assertEqual(main.Netmuxd_URL, "https://example.invalid/" + name)
-                self.assertTrue(main.NETMUXD_IS_AVAILABLE)
+    def test_netmuxd_comes_from_this_repositorys_release(self):
+        for arch in ["x86_64", "aarch64"]:
+            with self.subTest(arch=arch):
+                versions = self.fetch_version(arch)
+                self.assertEqual(main.Netmuxd_URL, f"https://github.com/{main.NETMUXD_REPO}/releases/download/"
+                                                   f"{main.NETMUXD_RELEASE}/netmuxd-{arch}-unknown-linux-musl.tar.gz")
+                self.assertEqual(versions["Netmuxd"], main.NETMUXD_RELEASE)
 
-    def test_missing_architecture_falls_back_to_usb(self):
-        self.fetch_version("armv7", "netmuxd-x86_64-unknown-linux-gnu.tar.gz")
-        self.assertFalse(main.NETMUXD_IS_AVAILABLE)
-        self.assertFalse(main.Netmuxd_is_on)
+    def test_release_tag_matches_versions_env(self):
+        values = dict(line.split("=", 1) for line in Path(main.__file__).with_name("netmuxd").joinpath(
+            "versions.env").read_text().splitlines() if line and not line.startswith("#"))
+        self.assertEqual(values["RELEASE_TAG"], main.NETMUXD_RELEASE)
+
+    def test_upstream_netmuxd_is_replaced(self):
+        # Recorded as v0.4.4 from jkcoxson/netmuxd, which crashes on processors without AVX
+        Path(main.VERSION_JSON_PATH).write_text(json.dumps({"AltServer": main.ALTSERVER_RELEASE, "AltStore": "2.3",
+                                                             "Netmuxd": "v0.4.4"}))
+        with patch.object(main, "FetchVersion"), patch.object(main, "Version_Fetched", True), \
+                patch.object(main, "Latest_AltServer_Version", main.ALTSERVER_RELEASE), \
+                patch.object(main, "Latest_AltStore_Version", "2.3"), \
+                patch.object(main, "Latest_Netmuxd_Version", main.NETMUXD_RELEASE):
+            self.assertTrue(main.CheckUpdate())
+        self.assertTrue(main.Nermuxd_Is_Updatable)
+
+    def test_architecture_without_a_build_uses_usb(self):
+        self.fetch_version("armv7")
         self.assertEqual(main.Netmuxd_URL, "")
 
     def test_archive_only_writes_the_selected_executable(self):
@@ -104,7 +114,7 @@ class ResourceTests(unittest.TestCase):
                 self.assertFalse(Path(main.NETMUXD_PATH).exists())
 
     def test_cached_not_found_is_replaced_before_becoming_executable(self):
-        versions = self.fetch_version("x86_64", "netmuxd-x86_64-unknown-linux-gnu.tar.gz")
+        versions = self.fetch_version("x86_64")
         Path(main.VERSION_JSON_PATH).write_text(json.dumps(versions))
         for path in [main.ALTSERVER_PATH]:
             Path(path).write_bytes(b"\x7fELFexisting")

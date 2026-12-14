@@ -1,0 +1,105 @@
+name: Build netmuxd
+
+# Builds jkcoxson/netmuxd as static binaries that start on any x86-64 or ARMv8 processor and publishes them as a
+# release that main.py downloads. netmuxd's own x86_64 release crashes with "Illegal instruction" on processors
+# without AVX and needs glibc 2.38 or newer (see netmuxd/README.md).
+
+on:
+  push:
+    paths:
+      - "netmuxd/**"
+      - ".github/workflows/build-netmuxd.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            cflags: -march=x86-64 -mtune=generic
+            # Processors without AVX, BMI or MOVBE (Nehalem, Westmere) and an Atom (Denverton)
+            qemu: qemu-x86_64
+            qemu_cpus: Nehalem Westmere Denverton-v2
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            cflags: -march=armv8-a
+            # The Raspberry Pi 3's core
+            qemu: qemu-aarch64
+            qemu_cpus: cortex-a53
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch netmuxd
+        run: |
+          source netmuxd/versions.env
+          git clone --branch "$NETMUXD_TAG" --depth 1 https://github.com/jkcoxson/netmuxd "$RUNNER_TEMP/netmuxd"
+          test "$(git -C "$RUNNER_TEMP/netmuxd" rev-parse HEAD)" = "$NETMUXD_COMMIT"
+
+      # In Alpine, musl is the native C library, so Rust links netmuxd statically and the C compiler finds the
+      # kernel headers AWS-LC needs. The C code gets only the baseline instruction set; AWS-LC picks its faster
+      # routines at runtime.
+      - name: Build
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/netmuxd:/src" -w /src \
+            -e CFLAGS="${{ matrix.cflags }}" -e CXXFLAGS="${{ matrix.cflags }}" \
+            -e CARGO_PROFILE_RELEASE_STRIP=symbols \
+            rust:1-alpine sh -c 'apk add --no-cache build-base cmake perl linux-headers git &&
+              rustc --version && cargo build --release --locked --bin netmuxd'
+
+      - name: Check the binary
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          bin="$RUNNER_TEMP/netmuxd/target/release/netmuxd"
+          file "$bin"
+          file "$bin" | grep -Eq "statically linked|static-pie linked"
+          "$bin" --help | tee help.txt
+          grep -q "network multiplexer" help.txt
+          for cpu in ${{ matrix.qemu_cpus }}; do
+            echo "== $cpu"
+            ${{ matrix.qemu }} -cpu "$cpu" "$bin" --help > qemu.txt
+            grep -q "network multiplexer" qemu.txt
+          done
+          mkdir -p dist
+          tar czf "dist/netmuxd-${{ matrix.target }}.tar.gz" -C "$(dirname "$bin")" netmuxd
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netmuxd-${{ matrix.arch }}
+          path: dist/netmuxd-${{ matrix.target }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source netmuxd/versions.env
+          test -f dist/netmuxd-x86_64-unknown-linux-musl.tar.gz
+          test -f dist/netmuxd-aarch64-unknown-linux-musl.tar.gz
+          (cd dist && sha256sum netmuxd-* > SHA256SUMS && cat SHA256SUMS)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --prerelease \
+              --title "netmuxd $NETMUXD_TAG for any x86-64 or ARMv8 processor ($RELEASE_TAG)" \
+              --notes "netmuxd $NETMUXD_TAG ($NETMUXD_COMMIT) built as static musl binaries for the baseline instruction sets, so it starts on processors without AVX, which netmuxd's own x86_64 release crashes on, and needs no particular glibc. Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from netmuxd/ in this repository."
+          fi
