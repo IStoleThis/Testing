@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import time
@@ -13,6 +14,16 @@ import requests
 import subprocess
 import io
 import tarfile
+import base64
+import hashlib
+import plistlib
+import ssl
+import struct
+import threading
+import uuid
+import http.server
+import urllib.parse
+import requests.certs
 
 
 # Developer settings
@@ -38,11 +49,52 @@ ALTSERVER_REPO = "IStoleThis/Testing"
 ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r3"
 PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
-# ANISETTE-SERVER
+# ANISETTE
+# Apple signs you in only with "anisette" data (a device identity and one-time passwords) that a Mac made. Since
+# October 2026 it refuses anisette data made with Apple Music for Android's libraries, which is what Provision's
+# anisette-server (used here before) does, and answers with HTTP 503. The script now gets anisette data from an
+# anisette v3 server that runs on a Mac and serves it to AltServer on 127.0.0.1, in the format AltServer-Linux reads.
+# A v3 server never gets your Apple ID, password or verification codes: it sees your IP address, a random identity
+# this script makes once (ANISETTE_STATE_PATH) and provisioning data. The servers are tried in order.
+# Set ALTSERVER_ANISETTE_V3_SERVER to use your own server instead.
+ANISETTE_V3_SERVERS = ("https://mac-ani.jkcoxson.com", "https://new.ani.sidestore.io", "https://ani3.stikstore.app")
 ANISETTE_HOST = "127.0.0.1"
-ANISETTE_PORT = 6969
-# The first start of anisette-server downloads Apple's libraries, which can take a while
-ANISETTE_STARTUP_TIMEOUT = 120
+# (connect, read) timeouts for anisette servers and Apple's provisioning service. AltServer waits 30 seconds for
+# anisette data, so one server that is down must not use all of it.
+ANISETTE_TIMEOUT = (8, 20)
+# gsa.apple.com's certificate is issued under Apple Root CA, which the usual CA bundles don't include. Requests to
+# Apple's provisioning service are verified against the usual bundle plus this certificate
+# (SHA-256 B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24).
+APPLE_ROOT_CA_PEM = """\
+-----BEGIN CERTIFICATE-----
+MIIEuzCCA6OgAwIBAgIBAjANBgkqhkiG9w0BAQUFADBiMQswCQYDVQQGEwJVUzET
+MBEGA1UEChMKQXBwbGUgSW5jLjEmMCQGA1UECxMdQXBwbGUgQ2VydGlmaWNhdGlv
+biBBdXRob3JpdHkxFjAUBgNVBAMTDUFwcGxlIFJvb3QgQ0EwHhcNMDYwNDI1MjE0
+MDM2WhcNMzUwMjA5MjE0MDM2WjBiMQswCQYDVQQGEwJVUzETMBEGA1UEChMKQXBw
+bGUgSW5jLjEmMCQGA1UECxMdQXBwbGUgQ2VydGlmaWNhdGlvbiBBdXRob3JpdHkx
+FjAUBgNVBAMTDUFwcGxlIFJvb3QgQ0EwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAw
+ggEKAoIBAQDkkakJH5HbHkdQ6wXtXnmELes2oldMVeyLGYne+Uts9QerIjAC6Bg+
++FAJ039BqJj50cpmnCRrEdCju+QbKsMflZ56DKRHi1vUFjczy8QPTc4UadHJGXL1
+XQ7Vf1+b8iUDulWPTV0N8WQ1IxVLFVkds5T39pyez1C6wVhQZ48ItCD3y6wsIG9w
+tj8BMIy3Q88PnT3zK0koGsj+zrW5DtleHNbLPbU6rfQPDgCSC7EhFi501TwN22IW
+q6NxkkdTVcGvL0Gz+PvjcM3mo0xFfh9Ma1CWQYnEdGILEINBhzOKgbEwWOxaBDKM
+aLOPHd5lc/9nXmW8Sdh2nzMUZaF3lMktAgMBAAGjggF6MIIBdjAOBgNVHQ8BAf8E
+BAMCAQYwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUK9BpR5R2Cf70a40uQKb3
+R01/CF4wHwYDVR0jBBgwFoAUK9BpR5R2Cf70a40uQKb3R01/CF4wggERBgNVHSAE
+ggEIMIIBBDCCAQAGCSqGSIb3Y2QFATCB8jAqBggrBgEFBQcCARYeaHR0cHM6Ly93
+d3cuYXBwbGUuY29tL2FwcGxlY2EvMIHDBggrBgEFBQcCAjCBthqBs1JlbGlhbmNl
+IG9uIHRoaXMgY2VydGlmaWNhdGUgYnkgYW55IHBhcnR5IGFzc3VtZXMgYWNjZXB0
+YW5jZSBvZiB0aGUgdGhlbiBhcHBsaWNhYmxlIHN0YW5kYXJkIHRlcm1zIGFuZCBj
+b25kaXRpb25zIG9mIHVzZSwgY2VydGlmaWNhdGUgcG9saWN5IGFuZCBjZXJ0aWZp
+Y2F0aW9uIHByYWN0aWNlIHN0YXRlbWVudHMuMA0GCSqGSIb3DQEBBQUAA4IBAQBc
+NplMLXi37Yyb3PN3m/J20ncwT8EfhYOFG5k9RzfyqZtAjizUsZAS2L70c5vu0mQP
+y3lPNNiiPvl4/2vIB+x9OYOLUyDTOMSxv5pPCmv/K/xZpwUJfBdAVhEedNO3iyM7
+R6PVbyTi69G3cN8PReEnyvFteO3ntRcXqNx+IjXKJdXZD9Zr1KIkIxH3oayPc4Fg
+xhtbCS+SsvhESPBgOJ4V9T0mZyCKM2r3DYLP3uujL/lTaltkwGMzd/c6ByxW69oP
+IQ7aunMZT7XZNn/Bh1XZp5m5MkL72NVxnn6hUrcbvZNCJBIqxw8dtk2cXmPIS4AX
+UKqK1drk/NAJBzewdXUh
+-----END CERTIFICATE-----
+"""
 
 # AltStore
 ALTSTORE_BUNDLE_ID = "com.rileytestut.AltStore"
@@ -78,7 +130,6 @@ Latest_AltServer_Version = ""
 Latest_AltStore_Version = ""
 Latest_AltStore_MinOS = ""
 Latest_Netmuxd_Version = ""
-Latest_Anisette_Server_Version = ""
 
 # PATH AND URL
 """
@@ -95,8 +146,9 @@ AltStore_URL = ""
 NETMUXD_PATH = os.path.join(RESOURCE_DIRECTORY, "netmuxd")
 Netmuxd_URL = ""
 
-ANISETTE_SERVER_PATH = os.path.join(RESOURCE_DIRECTORY, "anisette-server")
-Anisette_Server_URL = ""
+# The anisette identity this script provisioned with each anisette v3 server
+ANISETTE_STATE_PATH = os.path.join(RESOURCE_DIRECTORY, "anisette-v3.json")
+APPLE_CA_BUNDLE_PATH = os.path.join(RESOURCE_DIRECTORY, "apple-ca-bundle.pem")
 
 SCRIPT_PATH = os.path.realpath(__file__)
 SCRIPT_URL = f"https://raw.githubusercontent.com/{SCRIPT_REPO}/{SCRIPT_BRANCH}/main.py"
@@ -108,7 +160,6 @@ Default is false , value will be update with CheckUpdate()
 AltServer_Is_Updatable = False
 AltStore_Is_Updatable = False
 Nermuxd_Is_Updatable = False
-Anisette_Server_Is_Updatable = False
 
 
 Version_Fetched = False
@@ -164,7 +215,7 @@ def GitHubLatestRelease(repo, optional=False):
 def FetchVersion() -> dict:
     print("Fetching version ...")
 
-    global Latest_AltServer_Version, Latest_AltStore_Version, Latest_AltStore_MinOS, Latest_Anisette_Server_Version, Latest_Netmuxd_Version
+    global Latest_AltServer_Version, Latest_AltStore_Version, Latest_AltStore_MinOS, Latest_Netmuxd_Version
 
     AltStore_Source = requests.get(
         "https://cdn.altstore.io/file/altstore/apps.json", timeout=HTTP_TIMEOUT)
@@ -182,9 +233,8 @@ def FetchVersion() -> dict:
         Latest_AltServer_Version = GitHubLatestRelease("NyaMisty/AltServer-Linux")["tag_name"]
     Netmuxd_Release = GitHubLatestRelease("jkcoxson/netmuxd")
     Latest_Netmuxd_Version = Netmuxd_Release["tag_name"]
-    Latest_Anisette_Server_Version = GitHubLatestRelease("Dadoum/Provision")["tag_name"]
 
-    global Altserver_URL, AltStore_URL, Netmuxd_URL, Anisette_Server_URL, Version_Fetched
+    global Altserver_URL, AltStore_URL, Netmuxd_URL, Version_Fetched
 
     if UsesPatchedAltServer():
         Altserver_URL = f"https://github.com/{ALTSERVER_REPO}/releases/download/{ALTSERVER_RELEASE}/AltServer-{ARCH}"
@@ -199,14 +249,12 @@ def FetchVersion() -> dict:
         print(f"No netmuxd release asset for {ARCH}; using USB tethered mode")
         NETMUXD_IS_AVAILABLE = False
         Netmuxd_is_on = False
-    Anisette_Server_URL = f"https://github.com/Dadoum/Provision/releases/download/{Latest_Anisette_Server_Version}/anisette-server-{ARCH}"
     AltStore_URL = AltStore_Response["downloadURL"]
 
     Version_Fetched = True
 
     print("Done")
-    json_data = {"AltServer": Latest_AltServer_Version, "AltStore": Latest_AltStore_Version, "Netmuxd": Latest_Netmuxd_Version,
-                 "Anisette-Server": Latest_Anisette_Server_Version}
+    json_data = {"AltServer": Latest_AltServer_Version, "AltStore": Latest_AltStore_Version, "Netmuxd": Latest_Netmuxd_Version}
     DebugPrint(json_data)
     return json_data
 
@@ -244,7 +292,7 @@ def DownloadResource(url, path):
 
 
 def CheckResource():
-    resources = [ALTSERVER_PATH, ANISETTE_SERVER_PATH, ALTSTORE_PATH]
+    resources = [ALTSERVER_PATH, ALTSTORE_PATH]
     if NETMUXD_IS_AVAILABLE:
         resources.append(NETMUXD_PATH)
     stored_version_json = {}
@@ -296,12 +344,6 @@ def CheckResource():
         DebugPrint(Netmuxd_URL)
         DownloadResource(Netmuxd_URL, NETMUXD_PATH)
         current_version_json["Netmuxd"] = Latest_Netmuxd_Version
-    # Anisette-Server
-    if not IsValidResource(ANISETTE_SERVER_PATH):
-        print(f"Downloading anisette-server {Latest_Anisette_Server_Version}")
-        DebugPrint(Anisette_Server_URL)
-        DownloadResource(Anisette_Server_URL, ANISETTE_SERVER_PATH)
-        current_version_json["Anisette-Server"] = Latest_Anisette_Server_Version
 
     # Write updated json data into version.json
     with open(VERSION_JSON_PATH, "w") as outfile:
@@ -313,9 +355,6 @@ def CheckResource():
     if os.path.exists(NETMUXD_PATH) and not os.access(NETMUXD_PATH, os.X_OK):
         print("Setting netmuxd exec permission")
         os.chmod(NETMUXD_PATH, 0o755)
-    if not os.access(ANISETTE_SERVER_PATH, os.X_OK):
-        print("Setting anisette-server permission")
-        os.chmod(ANISETTE_SERVER_PATH, 0o755)
 
     DebugPrint(subprocess.run(["ls", "-al", RESOURCE_DIRECTORY], capture_output=True, text=True).stdout)
 
@@ -341,14 +380,13 @@ def CheckUpdate() -> bool:
             return True
         return False
 
-    global AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable, Anisette_Server_Is_Updatable
+    global AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable
     # Recomputed on every check, so a finished update is not reported again
     AltServer_Is_Updatable = outdated("AltServer", Latest_AltServer_Version)
     AltStore_Is_Updatable = outdated("AltStore", Latest_AltStore_Version)
     Nermuxd_Is_Updatable = NETMUXD_IS_AVAILABLE and outdated("Netmuxd", Latest_Netmuxd_Version)
-    Anisette_Server_Is_Updatable = outdated("Anisette-Server", Latest_Anisette_Server_Version)
 
-    return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable or Anisette_Server_Is_Updatable
+    return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable
 
 
 def DownloadUpdates() -> bool:
@@ -361,7 +399,6 @@ def DownloadUpdates() -> bool:
         (AltServer_Is_Updatable, "AltServer", Altserver_URL, ALTSERVER_PATH, Latest_AltServer_Version),
         (AltStore_Is_Updatable, "AltStore", AltStore_URL, ALTSTORE_PATH, Latest_AltStore_Version),
         (Nermuxd_Is_Updatable, "Netmuxd", Netmuxd_URL, NETMUXD_PATH, Latest_Netmuxd_Version),
-        (Anisette_Server_Is_Updatable, "Anisette-Server", Anisette_Server_URL, ANISETTE_SERVER_PATH, Latest_Anisette_Server_Version),
     ]:
         if not updatable:
             continue
@@ -384,9 +421,31 @@ def DownloadUpdates() -> bool:
 SCRIPT_UPDATE_ERRORS = (requests.RequestException, UnicodeDecodeError, SyntaxError, ValueError)
 
 
+def ScriptURL() -> str:
+    """The URL of main.py at the newest commit of SCRIPT_BRANCH.
+
+    raw.githubusercontent.com caches a branch's files for up to 5 minutes, so right after a push the branch URL can
+    still return the previous main.py. A commit's URL never changes, so the GitHub API is asked for the commit first.
+    """
+    api_headers = {"Accept": "application/vnd.github.sha"}
+    if CUSTOM_HEADERS_ENABLED:
+        api_headers.update(headers)
+    try:
+        response = requests.get(f"https://api.github.com/repos/{SCRIPT_REPO}/commits/{SCRIPT_BRANCH}",
+                                headers=api_headers, timeout=HTTP_TIMEOUT)
+        response.raise_for_status()
+        commit = response.text.strip()
+        if re.fullmatch(r"[0-9a-f]{40}", commit):
+            return f"https://raw.githubusercontent.com/{SCRIPT_REPO}/{commit}/main.py"
+        DebugPrint(f"Unexpected commit lookup answer : {commit[:80]}")
+    except requests.RequestException as error:
+        DebugPrint(f"Could not look up the newest commit, using the branch : {error}")
+    return SCRIPT_URL
+
+
 def FetchScript() -> bytes:
     """Downloads the newest main.py from SCRIPT_REPO and checks that it is a complete script."""
-    response = requests.get(SCRIPT_URL, timeout=HTTP_TIMEOUT)
+    response = requests.get(ScriptURL(), timeout=HTTP_TIMEOUT)
     response.raise_for_status()
     source = response.content
     # Never replace main.py with an error page or a truncated download
@@ -509,34 +568,373 @@ def PortIsOpen(host, port) -> bool:
         return False
 
 
-class AnisetteServer:
-    def __init__(self, host=ANISETTE_HOST, port=ANISETTE_PORT):
-        self.host = host
-        self.port = port
-        self.server = None
-        os.environ["ALTSERVER_ANISETTE_SERVER"] = f"http://{host}:{port}"
-        DebugPrint(os.environ["ALTSERVER_ANISETTE_SERVER"])
-        if PortIsOpen(host, port):
-            print(f"Something is already listening on {host}:{port}, using it as the anisette server")
-            return
-        self.server = StartLogged([ANISETTE_SERVER_PATH, "-n", host, "-p", str(port)], "anisette-server.log")
-        self.waitUntilReady()
+class AnisetteError(Exception):
+    pass
 
-    def waitUntilReady(self):
-        print("Starting anisette-server (the first start downloads Apple's libraries) ...")
-        deadline = time.monotonic() + ANISETTE_STARTUP_TIMEOUT
-        while time.monotonic() < deadline:
-            if self.server.poll() is not None:
-                print(f"anisette-server exited with code {self.server.returncode}, see {LogPath('anisette-server.log')}")
-                return
-            if PortIsOpen(self.host, self.port):
-                print("anisette-server is ready")
-                return
-            time.sleep(1)
-        print(f"anisette-server is not answering yet, sign-in will fail until it does. See {LogPath('anisette-server.log')}")
+
+class AnisetteNotProvisioned(AnisetteError):
+    pass
+
+
+class WebSocket:
+    """The small part of RFC 6455 an anisette v3 provisioning session needs: text messages over ws:// or wss://."""
+
+    GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    def __init__(self, url, timeout=ANISETTE_TIMEOUT[1]):
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("ws", "wss") or not parts.hostname:
+            raise AnisetteError(f"not a websocket URL : {url}")
+        secure = parts.scheme == "wss"
+        self.buffer = b""
+        self.sock = socket.create_connection((parts.hostname, parts.port or (443 if secure else 80)), timeout=timeout)
+        try:
+            if secure:
+                context = ssl.create_default_context(cafile=requests.certs.where())
+                self.sock = context.wrap_socket(self.sock, server_hostname=parts.hostname)
+            key = base64.b64encode(os.urandom(16)).decode()
+            host = parts.hostname if parts.port is None else f"{parts.hostname}:{parts.port}"
+            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            self.sock.sendall((f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            status, *header_lines = self.readUntil(b"\r\n\r\n").decode("latin-1").split("\r\n")
+            if status.split(" ")[1:2] != ["101"]:
+                raise AnisetteError(f"websocket handshake failed : {status}")
+            response_headers = {name.strip().lower(): value.strip()
+                                for name, _, value in (line.partition(":") for line in header_lines)}
+            accept = base64.b64encode(hashlib.sha1((key + self.GUID).encode()).digest()).decode()
+            if response_headers.get("sec-websocket-accept") != accept:
+                raise AnisetteError("websocket handshake failed : wrong Sec-WebSocket-Accept")
+        except BaseException:
+            self.sock.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+
+    def receive(self):
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise AnisetteError("the connection was closed")
+        self.buffer += chunk
+
+    def readUntil(self, marker) -> bytes:
+        while marker not in self.buffer:
+            self.receive()
+        data, _, self.buffer = self.buffer.partition(marker)
+        return data
+
+    def readExactly(self, size) -> bytes:
+        while len(self.buffer) < size:
+            self.receive()
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
+
+    def sendFrame(self, opcode, payload: bytes):
+        # Frames from a client are always masked
+        mask = os.urandom(4)
+        length = len(payload)
+        if length < 126:
+            header = struct.pack("!BB", 0x80 | opcode, 0x80 | length)
+        elif length < 1 << 16:
+            header = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, length)
+        else:
+            header = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, length)
+        masked = (int.from_bytes(payload, "big") ^ int.from_bytes((mask * (length // 4 + 1))[:length], "big")
+                  ).to_bytes(length, "big") if length else b""
+        self.sock.sendall(header + mask + masked)
+
+    def sendText(self, text):
+        self.sendFrame(0x1, text.encode())
+
+    def receiveText(self):
+        """Returns the next text message, or None when the server closes the connection."""
+        message, kind = b"", None
+        while True:
+            first, second = self.readExactly(2)
+            opcode, length = first & 0x0F, second & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self.readExactly(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self.readExactly(8))[0]
+            mask = self.readExactly(4) if second & 0x80 else None
+            payload = self.readExactly(length)
+            if mask:
+                payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+            if opcode == 0x8:
+                try:
+                    self.sendFrame(0x8, payload[:2])
+                except OSError:
+                    pass
+                return None
+            if opcode == 0x9:
+                self.sendFrame(0xA, payload)
+                continue
+            if opcode in (0x1, 0x2):
+                message, kind = payload, opcode
+            elif opcode == 0x0 and kind is not None:
+                message += payload
+            else:
+                continue
+            if first & 0x80:
+                return message.decode("utf-8")
+
+    def close(self):
+        try:
+            self.sendFrame(0x8, struct.pack("!H", 1000))
+        except OSError:
+            pass
+        self.sock.close()
+
+
+def AnisetteV3Servers():
+    custom = os.environ.get("ALTSERVER_ANISETTE_V3_SERVER", "").strip().rstrip("/")
+    return (custom,) if custom else ANISETTE_V3_SERVERS
+
+
+def AppleCABundle() -> str:
+    """The usual CA bundle plus Apple Root CA, for requests to Apple's provisioning service."""
+    with open(requests.certs.where()) as bundle:
+        content = bundle.read().rstrip("\n") + "\n" + APPLE_ROOT_CA_PEM
+    try:
+        with open(APPLE_CA_BUNDLE_PATH) as existing:
+            current = existing.read()
+    except OSError:
+        current = None
+    if current != content:
+        os.makedirs(os.path.dirname(APPLE_CA_BUNDLE_PATH), exist_ok=True)
+        with open(APPLE_CA_BUNDLE_PATH, "w") as output:
+            output.write(content)
+    return APPLE_CA_BUNDLE_PATH
+
+
+class AnisetteV3:
+    """Gets anisette data made on a Mac from anisette v3 servers, the way SideStore's and PlumeImpactor's clients do.
+
+    The first time it uses a server, it provisions an identity of its own (16 random bytes): the server relays Apple's
+    provisioning steps over a websocket and returns the identity's provisioning data (adi_pb), kept in
+    ANISETTE_STATE_PATH. After that, each /v3/get_headers call returns a fresh one-time password for the identity.
+    """
+
+    def __init__(self, servers, state_path):
+        self.servers = list(servers)
+        self.state_path = state_path
+        self.lock = threading.Lock()
+        self.client_info = {}
+        self.server = None
+
+    def loadState(self) -> dict:
+        try:
+            with open(self.state_path) as state_file:
+                state = json.load(state_file)
+            return state if isinstance(state, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def saveIdentity(self, server, identity):
+        state = self.loadState()
+        state[server] = identity
+        os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+        temporary = self.state_path + ".part"
+        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as output:
+            json.dump(state, output, indent=2)
+        os.replace(temporary, self.state_path)
+
+    def identity(self, server) -> dict:
+        identity = self.loadState().get(server)
+        try:
+            if isinstance(identity, dict) and len(base64.b64decode(identity["identifier"])) == 16:
+                return identity
+        except (KeyError, TypeError, ValueError):
+            pass
+        identity = {"identifier": base64.b64encode(os.urandom(16)).decode()}
+        self.saveIdentity(server, identity)
+        return identity
+
+    def clientInfo(self, server) -> dict:
+        if server not in self.client_info:
+            response = requests.get(f"{server}/v3/client_info", timeout=ANISETTE_TIMEOUT)
+            response.raise_for_status()
+            info = response.json()
+            if not isinstance(info.get("client_info"), str) or not isinstance(info.get("user_agent"), str):
+                raise AnisetteError(f"unexpected client_info : {info}")
+            self.client_info[server] = info
+        return self.client_info[server]
+
+    @staticmethod
+    def appleHeaders(info, identifier: bytes) -> dict:
+        return {
+            "X-Mme-Client-Info": info["client_info"],
+            "User-Agent": info["user_agent"],
+            "Content-Type": "text/x-xml-plist",
+            "X-Apple-I-MD-LU": hashlib.sha256(identifier).hexdigest(),
+            "X-Mme-Device-Id": str(uuid.UUID(bytes=identifier)),
+            "X-Apple-I-Client-Time": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(),
+            "X-Apple-I-TimeZone": "UTC",
+            "X-Apple-Locale": "en_US",
+        }
+
+    @staticmethod
+    def applePlist(method, url, headers, body=None) -> dict:
+        response = requests.request(method, url, headers=headers, data=body, timeout=ANISETTE_TIMEOUT,
+                                    verify=AppleCABundle())
+        if not response.ok:
+            raise AnisetteError(f"Apple's provisioning service answered HTTP {response.status_code} ({url})")
+        try:
+            return plistlib.loads(response.content)
+        except plistlib.InvalidFileException as error:
+            raise AnisetteError(f"unexpected answer from Apple's provisioning service ({url})") from error
+
+    @staticmethod
+    def appleResponse(answer, *keys):
+        response = answer.get("Response", {}) if isinstance(answer, dict) else {}
+        if not all(isinstance(response.get(key), str) for key in keys):
+            status = response.get("Status", {}) if isinstance(response, dict) else {}
+            raise AnisetteError(f"Apple's provisioning service refused : {status.get('em', '')} ({status.get('ec', answer)})")
+        return [response[key] for key in keys]
+
+    def provision(self, server, info, identity):
+        identifier = base64.b64decode(identity["identifier"])
+        bag = self.applePlist("GET", "https://gsa.apple.com/grandslam/GsService2/lookup", self.appleHeaders(info, identifier))
+        try:
+            start_url, finish_url = bag["urls"]["midStartProvisioning"], bag["urls"]["midFinishProvisioning"]
+        except (KeyError, TypeError) as error:
+            raise AnisetteError("Apple's lookup answer has no provisioning URLs") from error
+        websocket_url = "ws" + server[len("http"):] + "/v3/provisioning_session"
+        with WebSocket(websocket_url) as websocket:
+            while True:
+                text = websocket.receiveText()
+                if text is None:
+                    raise AnisetteError("the anisette server closed the provisioning session")
+                message = json.loads(text)
+                result = message.get("result")
+                if result == "GiveIdentifier":
+                    websocket.sendText(json.dumps({"identifier": identity["identifier"]}))
+                elif result == "GiveStartProvisioningData":
+                    answer = self.applePlist("POST", start_url, self.appleHeaders(info, identifier),
+                                             plistlib.dumps({"Header": {}, "Request": {}}))
+                    spim, = self.appleResponse(answer, "spim")
+                    websocket.sendText(json.dumps({"spim": spim}))
+                elif result == "GiveEndProvisioningData":
+                    answer = self.applePlist("POST", finish_url, self.appleHeaders(info, identifier),
+                                             plistlib.dumps({"Header": {}, "Request": {"cpim": message["cpim"]}}))
+                    ptm, tk = self.appleResponse(answer, "ptm", "tk")
+                    websocket.sendText(json.dumps({"ptm": ptm, "tk": tk}))
+                elif result == "ProvisioningSuccess":
+                    identity["adi_pb"] = message["adi_pb"]
+                    return
+                else:
+                    raise AnisetteError(f"provisioning failed : {message.get('message') or result}")
+
+    def oneTimePassword(self, server, identity) -> dict:
+        response = requests.post(f"{server}/v3/get_headers", timeout=ANISETTE_TIMEOUT,
+                                 json={"identifier": identity["identifier"], "adi_pb": identity["adi_pb"]})
+        response.raise_for_status()
+        answer = response.json()
+        if answer.get("result") == "Headers":
+            return answer
+        message = str(answer.get("message", answer))
+        # -45061: the server doesn't know this identity (anymore), so provision it again
+        if "-45061" in message:
+            raise AnisetteNotProvisioned(message)
+        raise AnisetteError(f"get_headers failed : {message}")
+
+    def anisetteFrom(self, server) -> dict:
+        info = self.clientInfo(server)
+        identity = self.identity(server)
+        headers = None
+        if identity.get("adi_pb"):
+            try:
+                headers = self.oneTimePassword(server, identity)
+            except AnisetteNotProvisioned:
+                identity.pop("adi_pb", None)
+        if headers is None:
+            print(f"Setting up anisette data with {server} (only needed once) ...")
+            self.provision(server, info, identity)
+            self.saveIdentity(server, identity)
+            headers = self.oneTimePassword(server, identity)
+        identifier = base64.b64decode(identity["identifier"])
+        return {
+            # AltServer-Linux reads this with strptime and mktime, that is as local time, so it gets local time like
+            # Provision's and Dadoum's anisette servers send
+            "X-Apple-I-Client-Time": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "X-Apple-I-MD": headers["X-Apple-I-MD"],
+            "X-Apple-I-MD-M": headers["X-Apple-I-MD-M"],
+            "X-Apple-I-MD-RINFO": str(headers.get("X-Apple-I-MD-RINFO", "17106176")),
+            "X-Apple-I-MD-LU": hashlib.sha256(identifier).hexdigest(),
+            "X-Apple-I-SRL-NO": "0",
+            "X-MMe-Client-Info": info["client_info"],
+            "X-Apple-I-TimeZone": time.strftime("%Z") or "UTC",
+            "X-Apple-Locale": "en_US",
+            "X-Mme-Device-Id": str(uuid.UUID(bytes=identifier)),
+            # Not part of a v1 answer: AltServer sends this User-Agent to Apple, which must match the client above
+            "User-Agent": info["user_agent"],
+        }
+
+    def anisette(self) -> dict:
+        with self.lock:
+            servers = ([self.server] if self.server else []) + [server for server in self.servers if server != self.server]
+            errors = []
+            for server in servers:
+                try:
+                    data = self.anisetteFrom(server)
+                except (AnisetteError, requests.RequestException, OSError, ValueError, KeyError) as error:
+                    errors.append(f"{server} : {error}")
+                    continue
+                if server != self.server:
+                    print(f"Anisette data from {server}")
+                    self.server = server
+                return data
+            raise AnisetteError("no anisette server worked (" + " ; ".join(errors) + ")")
+
+
+class AnisetteBridge:
+    """Serves AnisetteV3's anisette data to AltServer-Linux on 127.0.0.1, in the JSON format of a v1 anisette server."""
+
+    def __init__(self, provider, host=ANISETTE_HOST):
+        self.provider = provider
+        bridge = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                try:
+                    status, answer = 200, bridge.provider.anisette()
+                except AnisetteError as error:
+                    print(f"\nCould not get anisette data, so Apple sign-in will fail : {error}")
+                    status, answer = 502, {"error": str(error)}
+                body = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                pass
+
+        # A free port, so an anisette-server that is still running from an older version of this script is no problem
+        self.httpd = http.server.ThreadingHTTPServer((host, 0), Handler)
+        self.httpd.daemon_threads = True
+        self.url = f"http://{host}:{self.httpd.server_address[1]}"
+        os.environ["ALTSERVER_ANISETTE_SERVER"] = self.url
+        DebugPrint(self.url)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def prepare(self):
+        """Sets up the anisette identity in the background, so the first sign-in doesn't wait for it."""
+        def run():
+            try:
+                self.provider.anisette()
+            except AnisetteError as error:
+                print(f"\nCould not get anisette data yet, Apple sign-in will fail until it works : {error}")
+        threading.Thread(target=run, daemon=True).start()
 
     def kill(self):
-        StopProcess(self.server)
+        self.httpd.shutdown()
+        self.httpd.server_close()
 
 
 class AltServerDaemon:
@@ -843,7 +1241,8 @@ def main():
         print(f"Skipping update check : {error}")
     if NETMUXD_IS_AVAILABLE:
         getSUDO()
-    anisetteserver = AnisetteServer()
+    anisette = AnisetteBridge(AnisetteV3(AnisetteV3Servers(), ANISETTE_STATE_PATH))
+    anisette.prepare()
     netmuxd = Netmuxd()
     altserverdaemon = AltServerDaemon()
 
@@ -855,7 +1254,7 @@ def main():
             return
         stopped = True
         altserverdaemon.kill()
-        anisetteserver.kill()
+        anisette.kill()
         if Netmuxd_is_on:
             netmuxd.kill()
 
@@ -933,7 +1332,7 @@ OPTIONS
     p, --Pair
         Show paired devices
     u, --Update
-        Update AltServer, AltStore, netmuxd, anisette-server and this script
+        Update AltServer, AltStore, netmuxd and this script
 
 Logs of the background processes are in the logs folder next to main.py
 
