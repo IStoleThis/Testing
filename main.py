@@ -52,11 +52,12 @@ PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # NETMUXD
 # netmuxd's own x86_64 release crashes with "Illegal instruction" before it prints anything on processors without AVX
-# (Atom, Celeron, Pentium Silver, and Core processors older than Haswell) and needs glibc 2.38 or newer. This
-# repository builds the same version as static binaries that start on any x86-64 or ARMv8 processor (see the netmuxd
-# folder) and publishes them as a release. Keep NETMUXD_RELEASE equal to RELEASE_TAG in netmuxd/versions.env.
+# (Atom, Celeron, Pentium Silver, and Core processors older than Haswell) and needs glibc 2.38 or newer, and on Linux
+# it lists phones on the network with an address AltServer can't read, so AltServer can't connect to them. This
+# repository builds the same version, patched, as static binaries that start on any x86-64 or ARMv8 processor (see
+# the netmuxd folder) and publishes them as a release. Keep NETMUXD_RELEASE equal to RELEASE_TAG in netmuxd/versions.env.
 NETMUXD_REPO = "IStoleThis/Testing"
-NETMUXD_RELEASE = "netmuxd-v0.4.4-r1"
+NETMUXD_RELEASE = "netmuxd-v0.4.4-r2"
 
 # ANISETTE
 # Apple signs you in only with "anisette" data (a device identity and one-time passwords) that a Mac made. Since
@@ -1215,8 +1216,14 @@ def SwitchToWiFi(netmuxd, altserverdaemon):
     found = WaitForWifiDevices(ready)
     for udid in ready:
         if udid in found:
-            print(f"Found {names[udid]} over Wi-Fi. You can unplug it: AltStore can refresh it over Wi-Fi while this "
-                  "script runs")
+            problem = CheckWifiConnection(udid)
+            if problem:
+                print(f"Found {names[udid]} over Wi-Fi, but couldn't connect to it there : {problem}\n"
+                      "AltStore can't refresh it over Wi-Fi until this works (it fails with AltServer.ServerError "
+                      f"2001). Details are in {LogPath('netmuxd.log')}")
+            else:
+                print(f"Found {names[udid]} over Wi-Fi and connected to it. You can unplug it: AltStore can refresh "
+                      "it over Wi-Fi while this script runs")
         else:
             print(f"{names[udid]} has not shown up over Wi-Fi yet.")
             log_text = netmuxd.newLog()
@@ -1277,11 +1284,11 @@ def MuxerEnvironment(network):
 
 
 def DeviceValue(udid, network, key) -> str:
-    args = ["ideviceinfo", "-u", udid, "-k", key]
     if network:
-        args.insert(1, "-n")
+        # The way AltServer connects, so this works whichever libimobiledevice the system has
+        return WifiDeviceValue(udid, key)
     try:
-        result = subprocess.run(args, capture_output=True, text=True, env=MuxerEnvironment(network))
+        result = subprocess.run(["ideviceinfo", "-u", udid, "-k", key], capture_output=True, text=True)
     except FileNotFoundError:
         global Ideviceinfo_missing_reported
         if not Ideviceinfo_missing_reported:
@@ -1406,7 +1413,8 @@ class Lockdown:
         self.sock = context.wrap_socket(self.sock)
 
     def getValue(self, domain, key):
-        return self.request("GetValue", Domain=domain, Key=key).get("Value")
+        fields = {"Key": key} if domain is None else {"Domain": domain, "Key": key}
+        return self.request("GetValue", **fields).get("Value")
 
     def setValue(self, domain, key, value):
         answer = self.request("SetValue", Domain=domain, Key=key, Value=value)
@@ -1420,6 +1428,67 @@ class Lockdown:
         except (OSError, MuxError, ValueError):
             pass
         self.sock.close()
+
+
+def NetworkAddress(data):
+    """The IP address in the NetworkAddress a muxer lists for a phone on the network, read the way AltServer's copy
+    of libimobiledevice reads it: as a BSD sockaddr, with the length in byte 0 and the address family in byte 1.
+    None when it isn't in that layout, which AltServer can't connect with."""
+    data = bytes(data or b"")
+    if len(data) >= 8 and data[1] == 0x02:  # AF_INET
+        return socket.inet_ntop(socket.AF_INET, data[4:8])
+    if len(data) >= 24 and data[1] == 0x1E:  # AF_INET6 (BSD)
+        return socket.inet_ntop(socket.AF_INET6, data[8:24])
+    return None
+
+
+def WifiLockdown(udid, port=LOCKDOWN_PORT, timeout=10) -> "Lockdown":
+    """A lockdown session with a phone over Wi-Fi, opened the way AltServer opens it: the address and pairing record
+    from netmuxd, then straight to the phone. Raises OSError, MuxError, LockdownError or ValueError."""
+    with Muxer(NETMUXD_SOCKET_PATH, timeout) as mux:
+        devices = mux.request("ListDevices").get("DeviceList", [])
+    properties = next((device.get("Properties", {}) for device in devices
+                       if device.get("Properties", {}).get("SerialNumber") == udid
+                       and device.get("Properties", {}).get("ConnectionType") == "Network"), None)
+    if properties is None:
+        raise MuxError("netmuxd doesn't list it over Wi-Fi")
+    address = NetworkAddress(properties.get("NetworkAddress"))
+    if address is None:
+        raise MuxError("netmuxd lists its address in a layout AltServer can't read. Press u to get the netmuxd "
+                       "build that fixes this")
+    with Muxer(NETMUXD_SOCKET_PATH, timeout) as mux:
+        pair_record = mux.pairRecord(udid)
+    sock = socket.create_connection((address, port), timeout=timeout)
+    try:
+        return Lockdown(sock, pair_record)
+    except BaseException:
+        sock.close()
+        raise
+
+
+def CheckWifiConnection(udid, port=LOCKDOWN_PORT) -> str:
+    """Empty when AltServer can connect to the phone over Wi-Fi, otherwise why not."""
+    try:
+        lockdown = WifiLockdown(udid, port)
+    except (OSError, MuxError, LockdownError, ValueError) as error:
+        return str(error) or type(error).__name__
+    lockdown.close()
+    return ""
+
+
+def WifiDeviceValue(udid, key, port=LOCKDOWN_PORT) -> str:
+    """A lockdown value of a phone on the network, such as DeviceName, or empty when it can't be read."""
+    try:
+        lockdown = WifiLockdown(udid, port)
+    except (OSError, MuxError, LockdownError, ValueError):
+        return ""
+    try:
+        value = lockdown.getValue(None, key)
+    except (OSError, ValueError):
+        value = None
+    finally:
+        lockdown.close()
+    return value if isinstance(value, str) else ""
 
 
 def EnableWifiSync(udids=None, wait=0) -> dict:

@@ -112,14 +112,20 @@ class DeviceListTests(QuietTestCase):
         with patch.object(main.subprocess, "run", side_effect=FileNotFoundError("ideviceinfo")), \
                 patch.object(main, "Ideviceinfo_missing_reported", False):
             self.assertEqual(main.DeviceValue("UDID1", False, "DeviceName"), "")
-            self.assertEqual(main.DeviceValue("UDID1", True, "DeviceName"), "")
+            self.assertEqual(main.DeviceValue("UDID1", False, "DeviceName"), "")
         self.assertEqual(self.output.getvalue().count("libimobiledevice-utils"), 1)
 
-    def test_names_of_phones_on_wifi_come_from_netmuxd(self):
-        with patch.object(main.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "iPhone\n", "")) as run:
+    def test_names_of_phones_on_wifi_come_through_the_connection_altserver_uses(self):
+        with patch.object(main, "WifiDeviceValue", return_value="iPhone") as wifi, \
+                patch.object(main.subprocess, "run") as run:
             self.assertEqual(main.DeviceValue("UDID1", True, "DeviceName"), "iPhone")
-        self.assertEqual(run.call_args[0][0], ["ideviceinfo", "-n", "-u", "UDID1", "-k", "DeviceName"])
-        self.assertEqual(run.call_args.kwargs["env"]["USBMUXD_SOCKET_ADDRESS"], "UNIX:" + main.NETMUXD_SOCKET_PATH)
+        wifi.assert_called_once_with("UDID1", "DeviceName")
+        run.assert_not_called()
+
+    def test_names_of_phones_on_usb_come_from_ideviceinfo(self):
+        with patch.object(main.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "iPhone\n", "")) as run:
+            self.assertEqual(main.DeviceValue("UDID1", False, "DeviceName"), "iPhone")
+        self.assertEqual(run.call_args[0][0], ["ideviceinfo", "-u", "UDID1", "-k", "DeviceName"])
 
 
 class ScriptUpdateTests(QuietTestCase):

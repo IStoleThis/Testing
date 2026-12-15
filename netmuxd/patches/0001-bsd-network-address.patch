@@ -1,0 +1,25 @@
+diff --git a/src/devices.rs b/src/devices.rs
+index caa5e95..f7ffde1 100644
+--- a/src/devices.rs
++++ b/src/devices.rs
+@@ -42,14 +42,12 @@ impl From<&MuxerDevice> for plist::Dictionary {
+                         .into(),
+                 );
+ 
+-                let bsd_sockaddr = cfg!(any(
+-                    target_os = "macos",
+-                    target_os = "ios",
+-                    target_os = "freebsd",
+-                    target_os = "netbsd",
+-                    target_os = "openbsd",
+-                    target_os = "dragonfly",
+-                ));
++                // Always the BSD layout (sa_len, then a one-byte sa_family), which is what Apple's usbmuxd
++                // sends and what libimobiledevice 1.3.0 and AltServer-Linux's bundled copy read: they check
++                // byte 1 for AF_INET (0x02) or AF_INET6 (0x1E) and copy as many bytes as byte 0 says. With the
++                // Linux layout (a two-byte sa_family at byte 0) they fail with "Unsupported address family"
++                // and can't connect to phones on the network. Newer libimobiledevice reads the native layout.
++                let bsd_sockaddr = true;
+ 
+                 let mut data = [0u8; 128];
+                 match device

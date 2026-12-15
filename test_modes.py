@@ -10,7 +10,7 @@ class ModeSwitchTests(unittest.TestCase):
     """Messages for the w (Wi-Fi) and t (USB tethered) options."""
 
     def switch(self, function, wifi_on, available=True, plugged_in=False, wifi_sync=None, found=(),
-               netmuxd_answers=True, usbmuxd_answers=True, netmuxd_answers_after_start=None):
+               netmuxd_answers=True, usbmuxd_answers=True, netmuxd_answers_after_start=None, connection_problem=""):
         netmuxd, daemon = Mock(), Mock()
         netmuxd.newLog.return_value = "Starting netmuxd\n"
         output = io.StringIO()
@@ -18,6 +18,7 @@ class ModeSwitchTests(unittest.TestCase):
         self.wifi_sync = Mock(return_value=dict(wifi_sync or {}))
         self.start_usbmuxd = Mock()
         self.diagnose = Mock()
+        self.check = Mock(return_value=connection_problem)
         answers = {main.NETMUXD_SOCKET_PATH: netmuxd_answers, main.USBMUXD_SOCKET_PATH: usbmuxd_answers}
         after_start = dict(answers)
         if netmuxd_answers_after_start is not None:
@@ -30,6 +31,7 @@ class ModeSwitchTests(unittest.TestCase):
                 patch.object(main, "MuxerAnswers", side_effect=lambda path: answers[path]), \
                 patch.object(main, "WaitForMuxer", side_effect=lambda path: after_start[path]), \
                 patch.object(main, "DiagnoseNetmuxd", self.diagnose), \
+                patch.object(main, "CheckWifiConnection", self.check), \
                 patch.object(main, "WaitForWifiDevices", self.wait), redirect_stdout(output):
             function(netmuxd, daemon)
         return output.getvalue(), netmuxd, daemon
@@ -39,12 +41,21 @@ class ModeSwitchTests(unittest.TestCase):
                                          wifi_sync={"UDID1": "turned on"}, found={"UDID1"})
         self.assertIn("Turned on Wi-Fi sync on iPhone", output)
         self.assertIn("Now in Wi-Fi mode", output)
-        self.assertIn("Found iPhone over Wi-Fi. You can unplug it", output)
+        self.assertIn("Found iPhone over Wi-Fi and connected to it. You can unplug it", output)
         self.wait.assert_called_once_with(["UDID1"])
+        self.check.assert_called_once_with("UDID1")
         netmuxd.switchWiFi.assert_called_once()
         # usbmuxd is started if an earlier version of the script stopped it
         self.start_usbmuxd.assert_called_once()
         self.wifi_sync.assert_called_once_with(wait=main.DEVICE_WAIT)
+
+    def test_w_says_when_the_phone_shows_up_but_cannot_be_connected_to(self):
+        output, _, _ = self.switch(main.SwitchToWiFi, wifi_on=True, plugged_in=True, wifi_sync={"UDID1": "on"},
+                                   found={"UDID1"}, connection_problem="netmuxd lists its address in a layout "
+                                                                       "AltServer can't read")
+        self.assertIn("Found iPhone over Wi-Fi, but couldn't connect to it there : netmuxd lists its address", output)
+        self.assertIn("AltServer.ServerError 2001", output)
+        self.assertNotIn("You can unplug it", output)
 
     def test_w_in_wifi_mode_with_a_phone_that_does_not_show_up(self):
         output, netmuxd, _ = self.switch(main.SwitchToWiFi, wifi_on=True, plugged_in=True, wifi_sync={"UDID1": "on"})
