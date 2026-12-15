@@ -46,7 +46,7 @@ def key_pem(key):
 class FakePhone:
     """usbmuxd plus the phone's lockdownd: answers ListDevices, ReadPairRecord and Connect, then speaks lockdown."""
 
-    def __init__(self, directory, wifi_on=False, trusted=True):
+    def __init__(self, directory, wifi_on=False, trusted=True, network_address=None):
         root_key, host_key, device_key = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(3))
         self.root_certificate = make_certificate("Root", root_key, ca=True)
         self.pair_record = {
@@ -55,16 +55,39 @@ class FakePhone:
             "HostPrivateKey": key_pem(host_key), "RootCertificate": self.root_certificate,
         }
         self.device_certificate, self.device_key = make_certificate("Device", device_key), key_pem(device_key)
-        self.wifi_on, self.trusted = wifi_on, trusted
+        self.wifi_on, self.trusted, self.network_address = wifi_on, trusted, network_address
         self.connects, self.requests = [], []
         self.path = os.path.join(directory, "usbmuxd")
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(self.path)
         self.listener.listen(8)
         threading.Thread(target=self.serve, daemon=True).start()
+        # lockdownd over Wi-Fi: what AltServer connects to, at the address netmuxd lists
+        self.tcp_listener = socket.socket()
+        self.tcp_listener.bind(("127.0.0.1", 0))
+        self.tcp_listener.listen(8)
+        self.tcp_port = self.tcp_listener.getsockname()[1]
+        threading.Thread(target=self.serve_tcp, daemon=True).start()
 
     def close(self):
         self.listener.close()
+        self.tcp_listener.close()
+
+    def serve_tcp(self):
+        while True:
+            try:
+                conn, _ = self.tcp_listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle_tcp, args=(conn,), daemon=True).start()
+
+    def handle_tcp(self, conn):
+        try:
+            conn = self.lockdown(conn)
+        except (ConnectionError, OSError, ssl.SSLError):
+            pass
+        finally:
+            conn.close()
 
     def serve(self):
         while True:
@@ -100,7 +123,11 @@ class FakePhone:
                         {"DeviceID": 3, "MessageType": "Attached",
                          "Properties": {"ConnectionType": "USB", "DeviceID": 3, "SerialNumber": UDID}},
                         {"DeviceID": 9, "MessageType": "Attached",
-                         "Properties": {"ConnectionType": "Network", "DeviceID": 9, "SerialNumber": OTHER_UDID}}]})
+                         "Properties": {"ConnectionType": "Network", "DeviceID": 9, "SerialNumber": OTHER_UDID}}]
+                        + ([{"DeviceID": 11, "MessageType": "Attached",
+                             "Properties": {"ConnectionType": "Network", "DeviceID": 11, "SerialNumber": UDID,
+                                            "NetworkAddress": self.network_address}}]
+                           if self.network_address is not None else [])})
                 elif kind == "ReadPairRecord":
                     if request["PairRecordID"] == UDID:
                         self.reply(conn, tag, {"PairRecordData": plistlib.dumps(self.pair_record)})
@@ -145,7 +172,10 @@ class FakePhone:
         sock = context.wrap_socket(sock, server_side=True)
         while True:
             request = receive()
-            if request["Request"] == "GetValue":
+            if request["Request"] == "GetValue" and "Domain" not in request:
+                values = {"DeviceName": "Fake iPhone", "ProductVersion": "26.7.3"}
+                send({"Request": "GetValue", "Key": request["Key"], "Value": values.get(request["Key"], "")})
+            elif request["Request"] == "GetValue":
                 send({"Request": "GetValue", "Domain": request["Domain"], "Key": request["Key"], "Value": self.wifi_on})
             elif request["Request"] == "SetValue":
                 assert (request["Domain"], request["Key"]) == ("com.apple.mobile.wireless_lockdown", "EnableWifiConnections")
@@ -210,6 +240,52 @@ class WifiSyncTests(unittest.TestCase):
                          {OTHER_UDID.replace("-", "").lower()})
         with patch.object(main.time, "sleep"):
             self.assertEqual(main.WaitForWifiDevices([UDID, OTHER_UDID], timeout=0), {OTHER_UDID})
+
+    def test_network_address_is_read_like_altserver_reads_it(self):
+        bsd_v4 = bytes([0x10, 0x02, 0, 0, 192, 168, 1, 23]) + bytes(120)
+        bsd_v6 = bytes([0x1C, 0x1E, 0, 0, 0, 0, 0, 0]) + socket.inet_pton(socket.AF_INET6, "fd00::17") + bytes(104)
+        linux_v4 = bytes([0x02, 0x00, 0, 0, 192, 168, 1, 23]) + bytes(120)
+        self.assertEqual(main.NetworkAddress(bsd_v4), "192.168.1.23")
+        self.assertEqual(main.NetworkAddress(bsd_v6), "fd00::17")
+        # netmuxd's own build on Linux: AltServer's libimobiledevice rejects it ("Unsupported address family")
+        self.assertIsNone(main.NetworkAddress(linux_v4))
+        self.assertIsNone(main.NetworkAddress(b""))
+        self.assertIsNone(main.NetworkAddress(None))
+
+    def wifi_phone(self, address):
+        phone = self.phone(network_address=address)
+        self.context.enter_context(patch.object(main, "NETMUXD_SOCKET_PATH", phone.path))
+        return phone
+
+    def test_connects_over_wifi_like_altserver(self):
+        phone = self.wifi_phone(bytes([0x10, 0x02, 0, 0, 127, 0, 0, 1]) + bytes(120))
+        self.assertEqual(main.CheckWifiConnection(UDID, port=phone.tcp_port), "")
+        self.assertEqual(main.WifiDeviceValue(UDID, "DeviceName", port=phone.tcp_port), "Fake iPhone")
+        # Straight to the phone, not through the muxer
+        self.assertEqual(phone.connects, [])
+        self.assertIn({"Label": "AltServer-Linux-PyScript", "Request": "GetValue", "Key": "DeviceName"}, phone.requests)
+
+    def test_address_altserver_cannot_read_is_reported(self):
+        phone = self.wifi_phone(bytes([0x02, 0x00, 0, 0, 127, 0, 0, 1]) + bytes(120))
+        problem = main.CheckWifiConnection(UDID, port=phone.tcp_port)
+        self.assertIn("layout AltServer can't read", problem)
+        self.assertEqual(main.WifiDeviceValue(UDID, "DeviceName", port=phone.tcp_port), "")
+
+    def test_phone_that_refuses_the_connection(self):
+        self.wifi_phone(bytes([0x10, 0x02, 0, 0, 127, 0, 0, 1]) + bytes(120))
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            closed_port = unused.getsockname()[1]
+        self.assertIn("refused", main.CheckWifiConnection(UDID, port=closed_port).lower())
+
+    def test_phone_that_no_longer_trusts_this_computer_over_wifi(self):
+        phone = self.wifi_phone(bytes([0x10, 0x02, 0, 0, 127, 0, 0, 1]) + bytes(120))
+        phone.trusted = False
+        self.assertEqual(main.CheckWifiConnection(UDID, port=phone.tcp_port), "InvalidHostID")
+
+    def test_phone_not_listed_over_wifi(self):
+        self.wifi_phone(None)
+        self.assertIn("doesn't list it over Wi-Fi", main.CheckWifiConnection(UDID, port=1))
 
     def test_report(self):
         main.ReportWifiSync({UDID: "turned on", OTHER_UDID: "on"}, {UDID: "iPhone", OTHER_UDID: "iPad"})

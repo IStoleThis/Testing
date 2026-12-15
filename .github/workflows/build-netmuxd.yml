@@ -43,6 +43,10 @@ jobs:
           source netmuxd/versions.env
           git clone --branch "$NETMUXD_TAG" --depth 1 https://github.com/jkcoxson/netmuxd "$RUNNER_TEMP/netmuxd"
           test "$(git -C "$RUNNER_TEMP/netmuxd" rev-parse HEAD)" = "$NETMUXD_COMMIT"
+          for patch in netmuxd/patches/*.patch; do
+            echo "Applying $patch"
+            git -C "$RUNNER_TEMP/netmuxd" apply --verbose "$GITHUB_WORKSPACE/$patch"
+          done
 
       # In Alpine, musl is the native C library, so Rust links netmuxd statically and the C compiler finds the
       # kernel headers AWS-LC needs. The C code gets only the baseline instruction set; AWS-LC picks its faster
@@ -58,7 +62,7 @@ jobs:
       - name: Check the binary
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user
+          sudo apt-get install -y qemu-user libimobiledevice-utils python3-cryptography
           bin="$RUNNER_TEMP/netmuxd/target/release/netmuxd"
           file "$bin"
           file "$bin" | grep -Eq "statically linked|static-pie linked"
@@ -69,6 +73,8 @@ jobs:
             ${{ matrix.qemu }} -cpu "$cpu" "$bin" --help > qemu.txt
             grep -q "network multiplexer" qemu.txt
           done
+          # libimobiledevice 1.3.0, like AltServer-Linux's copy, must reach a phone on the network through it
+          /usr/bin/python3 netmuxd/tests/check_network_connect.py "$bin"
           mkdir -p dist
           tar czf "dist/netmuxd-${{ matrix.target }}.tar.gz" -C "$(dirname "$bin")" netmuxd
 
