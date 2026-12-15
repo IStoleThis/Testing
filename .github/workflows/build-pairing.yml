@@ -1,0 +1,102 @@
+name: Build pairing helper
+
+# Builds pairing/ (altserver-pairing) as static binaries that start on any x86-64 or ARMv8 processor and publishes them
+# as a release that main.py downloads. The patched AltServer runs it when AltStore's Remote AltServer setup asks for a
+# remote pairing file (see pairing/README.md).
+
+on:
+  push:
+    paths:
+      - "pairing/**"
+      - ".github/workflows/build-pairing.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            cflags: -march=x86-64 -mtune=generic
+            qemu: qemu-x86_64
+            qemu_cpus: Nehalem Westmere Denverton-v2
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            cflags: -march=armv8-a
+            qemu: qemu-aarch64
+            qemu_cpus: cortex-a53
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # As for netmuxd: in Alpine, Rust links it statically, and the C code (AWS-LC) gets only the baseline instruction
+      # set, picking its faster routines at runtime
+      - name: Build
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/pairing:/src" -w /src \
+            -e CFLAGS="${{ matrix.cflags }}" -e CXXFLAGS="${{ matrix.cflags }}" \
+            rust:1-alpine sh -c 'apk add --no-cache build-base cmake perl linux-headers git &&
+              rustc --version && cargo build --release --locked'
+
+      - name: Check the binary
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          bin="$GITHUB_WORKSPACE/pairing/target/release/altserver-pairing"
+          file "$bin"
+          file "$bin" | grep -Eq "statically linked|static-pie linked"
+          "$bin" --version | grep -q "altserver-pairing"
+          for cpu in ${{ matrix.qemu_cpus }}; do
+            echo "== $cpu"
+            ${{ matrix.qemu }} -cpu "$cpu" "$bin" --version | grep -q "altserver-pairing"
+          done
+          # Without usbmuxd it must say so on standard error and exit with 1, printing nothing
+          set +e
+          "$bin" 00008110-000A45D414D2801E "AltServer on runner" > out.plist 2> err.txt
+          status=$?
+          set -e
+          cat err.txt
+          test "$status" = 1
+          test ! -s out.plist
+          grep -q "usbmuxd" err.txt
+          mkdir -p dist
+          tar czf "dist/altserver-pairing-${{ matrix.target }}.tar.gz" -C "$(dirname "$bin")" altserver-pairing
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: altserver-pairing-${{ matrix.arch }}
+          path: dist/altserver-pairing-${{ matrix.target }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source pairing/versions.env
+          test -f dist/altserver-pairing-x86_64-unknown-linux-musl.tar.gz
+          test -f dist/altserver-pairing-aarch64-unknown-linux-musl.tar.gz
+          (cd dist && sha256sum altserver-pairing-* > SHA256SUMS && cat SHA256SUMS)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --prerelease \
+              --title "Pairing helper for AltStore's Remote AltServer setup ($RELEASE_TAG)" \
+              --notes "altserver-pairing: makes the remote pairing file AltStore 2.3's Remote AltServer setup asks AltServer for, over USB, with jkcoxson's idevice. Static binaries for any x86-64 or ARMv8 processor. Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from pairing/ in this repository."
+          fi

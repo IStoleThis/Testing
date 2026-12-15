@@ -1,0 +1,205 @@
+diff --git a/AltServer/ClientConnection.cpp b/AltServer/ClientConnection.cpp
+index f36574c..91be241 100755
+--- a/AltServer/ClientConnection.cpp
++++ b/AltServer/ClientConnection.cpp
+@@ -15,6 +15,15 @@
+ 
+ #include <codecvt>
+ 
++#include <errno.h>
++#include <poll.h>
++#include <spawn.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++extern char** environ;
++
+ #define odslog(msg) { std::stringstream ss; ss << msg << std::endl; OutputDebugStringA(ss.str().c_str()); }
+ 
+ extern std::string make_uuid();
+@@ -81,6 +90,10 @@ pplx::task<void> ClientConnection::ProcessAppRequest()
+         else if (identifier == "EnableUnsignedCodeExecutionRequest")
+         {
+             return this->ProcessEnableUnsignedCodeExecutionRequest(request);
++        }
++        else if (identifier == "PairingFileRequest")
++        {
++            return this->ProcessPairingFileRequest(request);
+         }
+ 		else
+ 		{
+@@ -399,6 +412,161 @@ pplx::task<void> ClientConnection::ProcessEnableUnsignedCodeExecutionRequest(web
+     });
+ }
+ 
++// Runs the pairing helper for a device plugged in over USB. Its standard output is the remote pairing file AltStore asked
++// for, its standard error says why pairing failed. Returns its exit status, or -1 when it couldn't run or was killed.
++static int RunPairingHelper(const std::string& helper, const std::string& udid, const std::string& hostName,
++    std::vector<unsigned char>& output, std::string& message)
++{
++    int outPipe[2];
++    int errPipe[2];
++    if (pipe(outPipe) != 0)
++    {
++        message = strerror(errno);
++        return -1;
++    }
++    if (pipe(errPipe) != 0)
++    {
++        message = strerror(errno);
++        close(outPipe[0]);
++        close(outPipe[1]);
++        return -1;
++    }
++
++    posix_spawn_file_actions_t actions;
++    posix_spawn_file_actions_init(&actions);
++    posix_spawn_file_actions_adddup2(&actions, outPipe[1], STDOUT_FILENO);
++    posix_spawn_file_actions_adddup2(&actions, errPipe[1], STDERR_FILENO);
++    posix_spawn_file_actions_addclose(&actions, outPipe[0]);
++    posix_spawn_file_actions_addclose(&actions, errPipe[0]);
++    posix_spawn_file_actions_addclose(&actions, outPipe[1]);
++    posix_spawn_file_actions_addclose(&actions, errPipe[1]);
++
++    std::vector<char*> arguments = { (char*)helper.c_str(), (char*)udid.c_str(), (char*)hostName.c_str(), NULL };
++    pid_t pid = 0;
++    int spawnError = posix_spawn(&pid, helper.c_str(), &actions, NULL, arguments.data(), environ);
++    posix_spawn_file_actions_destroy(&actions);
++    close(outPipe[1]);
++    close(errPipe[1]);
++
++    if (spawnError != 0)
++    {
++        close(outPipe[0]);
++        close(errPipe[0]);
++        message = "Couldn't run " + helper + ": " + strerror(spawnError);
++        return -1;
++    }
++
++    // Read both pipes until the helper closes them, so neither can fill up and block it
++    struct pollfd fds[2] = { { outPipe[0], POLLIN, 0 }, { errPipe[0], POLLIN, 0 } };
++    int openPipes = 2;
++    char buffer[4096];
++    while (openPipes > 0)
++    {
++        if (poll(fds, 2, -1) < 0)
++        {
++            if (errno == EINTR)
++            {
++                continue;
++            }
++            break;
++        }
++
++        for (int i = 0; i < 2; i++)
++        {
++            if (fds[i].fd < 0 || (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) == 0)
++            {
++                continue;
++            }
++
++            ssize_t count = read(fds[i].fd, buffer, sizeof(buffer));
++            if (count > 0)
++            {
++                if (i == 0)
++                {
++                    output.insert(output.end(), buffer, buffer + count);
++                }
++                else
++                {
++                    message.append(buffer, count);
++                }
++            }
++            else if (count == 0 || errno != EINTR)
++            {
++                close(fds[i].fd);
++                fds[i].fd = -1;
++                openPipes--;
++            }
++        }
++    }
++
++    for (int i = 0; i < 2; i++)
++    {
++        if (fds[i].fd >= 0)
++        {
++            close(fds[i].fd);
++        }
++    }
++
++    int status = 0;
++    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
++    {
++    }
++
++    while (!message.empty() && isspace((unsigned char)message.back()))
++    {
++        message.pop_back();
++    }
++
++    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
++}
++
++// AltStore's Remote AltServer setup asks for a remote pairing file (iOS 17+) over a wired connection. AltServer on macOS
++// makes it with idevice's tunnel_pair_usb; here the helper named by ALTSERVER_PAIRING_HELPER does the same.
++pplx::task<void> ClientConnection::ProcessPairingFileRequest(web::json::value request)
++{
++    return pplx::create_task([this, request]() {
++        auto udid = StringFromWideString(request.at(U("udid")).as_string());
++
++        const char* helper = getenv("ALTSERVER_PAIRING_HELPER");
++        if (helper == NULL || *helper == '\0')
++        {
++            odslog("Can't pair with " << udid << ": ALTSERVER_PAIRING_HELPER isn't set.");
++            throw ServerError(ServerErrorCode::UnknownRequest);
++        }
++
++        char host[256] = { 0 };
++        gethostname(host, sizeof(host) - 1);
++        // Shown on the device for this pairing
++        std::string hostName = std::string("AltServer on ") + (host[0] != '\0' ? host : "Linux");
++
++        odslog("Pairing with " << udid << " for Remote AltServer (tap Trust on the device)...");
++
++        std::vector<unsigned char> pairingFile;
++        std::string message;
++        int status = RunPairingHelper(helper, udid, hostName, pairingFile, message);
++
++        if (status != 0 || pairingFile.empty())
++        {
++            odslog("Pairing with " << udid << " failed: " << message);
++
++            std::string reason = message.empty() ? "The pairing helper failed." : message;
++            throw ServerError(ServerErrorCode::Unknown, {
++                { "NSLocalizedDescription", "AltServer couldn't pair with this device. " + reason },
++                { "NSLocalizedFailureReason", reason },
++                { "NSLocalizedRecoverySuggestion", "Make sure your device is unlocked, then tap Trust when prompted." },
++            });
++        }
++
++        odslog("Generated pairing file for " << udid << " (" << pairingFile.size() << " bytes).");
++
++        auto response = json::value::object();
++        response[U("version")] = json::value::number(1);
++        response[U("identifier")] = json::value::string(U("PairingFileResponse"));
++        response[U("pairingFile")] = json::value::string(utility::conversions::to_base64(pairingFile));
++        return this->SendResponse(response);
++    });
++}
++
+ web::json::value ClientConnection::ErrorResponse(std::exception& exception)
+ {
+ 	auto response = json::value::object();
+diff --git a/AltServer/ClientConnection.h b/AltServer/ClientConnection.h
+index 3e71b9e..3aa33fd 100755
+--- a/AltServer/ClientConnection.h
++++ b/AltServer/ClientConnection.h
+@@ -27,6 +27,7 @@ public:
+ 	pplx::task<void> ProcessRemoveProfilesRequest(web::json::value request);
+ 	pplx::task<void> ProcessRemoveAppRequest(web::json::value request);
+     pplx::task<void> ProcessEnableUnsignedCodeExecutionRequest(web::json::value request);
++    pplx::task<void> ProcessPairingFileRequest(web::json::value request);
+ 
+ 	pplx::task<void> SendResponse(web::json::value json);
+ 	pplx::task<web::json::value> ReceiveRequest();
