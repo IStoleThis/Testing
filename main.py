@@ -47,7 +47,7 @@ SCRIPT_BRANCH = "rewrite"
 # sign-in requests (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
 # RELEASE_TAG in altserver/versions.env. Architectures without a patched build still get v0.0.5.
 ALTSERVER_REPO = "IStoleThis/Testing"
-ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r4"
+ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r5"
 PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # NETMUXD
@@ -58,6 +58,13 @@ PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 # the netmuxd folder) and publishes them as a release. Keep NETMUXD_RELEASE equal to RELEASE_TAG in netmuxd/versions.env.
 NETMUXD_REPO = "IStoleThis/Testing"
 NETMUXD_RELEASE = "netmuxd-v0.4.4-r2"
+
+# PAIRING HELPER
+# AltStore's Remote AltServer setup asks AltServer, over a wired connection, for a remote pairing file (iOS 17+). The
+# patched AltServer runs this helper (built from the pairing folder with jkcoxson's idevice) to make it. Keep
+# PAIRING_HELPER_RELEASE equal to RELEASE_TAG in pairing/versions.env.
+PAIRING_HELPER_REPO = "IStoleThis/Testing"
+PAIRING_HELPER_RELEASE = "altserver-pairing-v1.0.0"
 
 # ANISETTE
 # Apple signs you in only with "anisette" data (a device identity and one-time passwords) that a Mac made. Since
@@ -152,6 +159,7 @@ if ARCH == "armv7l":
     ARCH = "armv7"
 NETMUXD_AVAILABLE_ARCHS = ("x86_64", "aarch64")
 NETMUXD_IS_AVAILABLE = ARCH in NETMUXD_AVAILABLE_ARCHS
+PAIRING_HELPER_IS_AVAILABLE = ARCH in ("x86_64", "aarch64")
 Netmuxd_is_on = True if NETMUXD_IS_AVAILABLE else False
 
 
@@ -168,6 +176,7 @@ Latest_AltServer_Version = ""
 Latest_AltStore_Version = ""
 Latest_AltStore_MinOS = ""
 Latest_Netmuxd_Version = ""
+Latest_Pairing_Version = ""
 
 # PATH AND URL
 """
@@ -184,6 +193,9 @@ AltStore_URL = ""
 NETMUXD_PATH = os.path.join(RESOURCE_DIRECTORY, "netmuxd")
 Netmuxd_URL = ""
 
+PAIRING_HELPER_PATH = os.path.join(RESOURCE_DIRECTORY, "altserver-pairing")
+Pairing_Helper_URL = ""
+
 # The anisette identity this script provisioned with each anisette v3 server
 ANISETTE_STATE_PATH = os.path.join(RESOURCE_DIRECTORY, "anisette-v3.json")
 APPLE_CA_BUNDLE_PATH = os.path.join(RESOURCE_DIRECTORY, "apple-ca-bundle.pem")
@@ -198,6 +210,7 @@ Default is false , value will be update with CheckUpdate()
 AltServer_Is_Updatable = False
 AltStore_Is_Updatable = False
 Nermuxd_Is_Updatable = False
+Pairing_Is_Updatable = False
 
 
 Version_Fetched = False
@@ -254,6 +267,7 @@ def FetchVersion() -> dict:
     print("Fetching version ...")
 
     global Latest_AltServer_Version, Latest_AltStore_Version, Latest_AltStore_MinOS, Latest_Netmuxd_Version
+    global Latest_Pairing_Version
 
     AltStore_Source = requests.get(
         "https://cdn.altstore.io/file/altstore/apps.json", timeout=HTTP_TIMEOUT)
@@ -270,8 +284,9 @@ def FetchVersion() -> dict:
     else:
         Latest_AltServer_Version = GitHubLatestRelease("NyaMisty/AltServer-Linux")["tag_name"]
     Latest_Netmuxd_Version = NETMUXD_RELEASE
+    Latest_Pairing_Version = PAIRING_HELPER_RELEASE if PAIRING_HELPER_IS_AVAILABLE else ""
 
-    global Altserver_URL, AltStore_URL, Netmuxd_URL, Version_Fetched
+    global Altserver_URL, AltStore_URL, Netmuxd_URL, Pairing_Helper_URL, Version_Fetched
 
     if UsesPatchedAltServer():
         Altserver_URL = f"https://github.com/{ALTSERVER_REPO}/releases/download/{ALTSERVER_RELEASE}/AltServer-{ARCH}"
@@ -280,12 +295,16 @@ def FetchVersion() -> dict:
     # Only built for NETMUXD_AVAILABLE_ARCHS; other architectures use USB tethered mode
     Netmuxd_URL = (f"https://github.com/{NETMUXD_REPO}/releases/download/{NETMUXD_RELEASE}/"
                    f"netmuxd-{ARCH}-unknown-linux-musl.tar.gz") if NETMUXD_IS_AVAILABLE else ""
+    Pairing_Helper_URL = (f"https://github.com/{PAIRING_HELPER_REPO}/releases/download/{PAIRING_HELPER_RELEASE}/"
+                          f"altserver-pairing-{ARCH}-unknown-linux-musl.tar.gz") if PAIRING_HELPER_IS_AVAILABLE else ""
     AltStore_URL = AltStore_Response["downloadURL"]
 
     Version_Fetched = True
 
     print("Done")
     json_data = {"AltServer": Latest_AltServer_Version, "AltStore": Latest_AltStore_Version, "Netmuxd": Latest_Netmuxd_Version}
+    if PAIRING_HELPER_IS_AVAILABLE:
+        json_data["Pairing"] = Latest_Pairing_Version
     DebugPrint(json_data)
     return json_data
 
@@ -302,12 +321,14 @@ def DownloadResource(url, path):
     response = requests.get(url, timeout=120)
     response.raise_for_status()
     data = response.content
-    if path == NETMUXD_PATH and url.endswith(".tar.gz"):
+    if url.endswith(".tar.gz"):
+        # netmuxd and the pairing helper: one executable, named like the file it replaces
+        name = os.path.basename(path)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             members = [member for member in archive.getmembers()
-                       if member.isfile() and os.path.basename(member.name) == "netmuxd"]
+                       if member.isfile() and os.path.basename(member.name) == name]
             if len(members) != 1:
-                raise ValueError("Expected one netmuxd executable in the release archive")
+                raise ValueError(f"Expected one {name} executable in the release archive")
             data = archive.extractfile(members[0]).read()
     expected = b"PK" if path == ALTSTORE_PATH else b"\x7fELF"
     if not data.startswith(expected):
@@ -326,6 +347,8 @@ def CheckResource():
     resources = [ALTSERVER_PATH, ALTSTORE_PATH]
     if NETMUXD_IS_AVAILABLE:
         resources.append(NETMUXD_PATH)
+    if PAIRING_HELPER_IS_AVAILABLE:
+        resources.append(PAIRING_HELPER_PATH)
     stored_version_json = {}
     if os.path.exists(VERSION_JSON_PATH):
         with open(VERSION_JSON_PATH) as version_file:
@@ -375,6 +398,12 @@ def CheckResource():
         DebugPrint(Netmuxd_URL)
         DownloadResource(Netmuxd_URL, NETMUXD_PATH)
         current_version_json["Netmuxd"] = Latest_Netmuxd_Version
+    # Pairing helper
+    if PAIRING_HELPER_IS_AVAILABLE and not IsValidResource(PAIRING_HELPER_PATH):
+        print(f"Downloading the pairing helper {Latest_Pairing_Version}")
+        DebugPrint(Pairing_Helper_URL)
+        DownloadResource(Pairing_Helper_URL, PAIRING_HELPER_PATH)
+        current_version_json["Pairing"] = Latest_Pairing_Version
 
     # Write updated json data into version.json
     with open(VERSION_JSON_PATH, "w") as outfile:
@@ -386,6 +415,8 @@ def CheckResource():
     if os.path.exists(NETMUXD_PATH) and not os.access(NETMUXD_PATH, os.X_OK):
         print("Setting netmuxd exec permission")
         os.chmod(NETMUXD_PATH, 0o755)
+    if os.path.exists(PAIRING_HELPER_PATH) and not os.access(PAIRING_HELPER_PATH, os.X_OK):
+        os.chmod(PAIRING_HELPER_PATH, 0o755)
 
     DebugPrint(subprocess.run(["ls", "-al", RESOURCE_DIRECTORY], capture_output=True, text=True).stdout)
 
@@ -411,13 +442,14 @@ def CheckUpdate() -> bool:
             return True
         return False
 
-    global AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable
+    global AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable, Pairing_Is_Updatable
     # Recomputed on every check, so a finished update is not reported again
     AltServer_Is_Updatable = outdated("AltServer", Latest_AltServer_Version)
     AltStore_Is_Updatable = outdated("AltStore", Latest_AltStore_Version)
     Nermuxd_Is_Updatable = NETMUXD_IS_AVAILABLE and outdated("Netmuxd", Latest_Netmuxd_Version)
+    Pairing_Is_Updatable = PAIRING_HELPER_IS_AVAILABLE and outdated("Pairing", Latest_Pairing_Version)
 
-    return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable
+    return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable or Pairing_Is_Updatable
 
 
 def DownloadUpdates() -> bool:
@@ -430,6 +462,7 @@ def DownloadUpdates() -> bool:
         (AltServer_Is_Updatable, "AltServer", Altserver_URL, ALTSERVER_PATH, Latest_AltServer_Version),
         (AltStore_Is_Updatable, "AltStore", AltStore_URL, ALTSTORE_PATH, Latest_AltStore_Version),
         (Nermuxd_Is_Updatable, "Netmuxd", Netmuxd_URL, NETMUXD_PATH, Latest_Netmuxd_Version),
+        (Pairing_Is_Updatable, "Pairing", Pairing_Helper_URL, PAIRING_HELPER_PATH, Latest_Pairing_Version),
     ]:
         if not updatable:
             continue
@@ -442,6 +475,8 @@ def DownloadUpdates() -> bool:
             continue
         if path != ALTSTORE_PATH:
             os.chmod(path, 0o755)
+        # The pairing helper runs only when AltStore asks for a pairing file, so it needs no restart
+        if path in (ALTSERVER_PATH, NETMUXD_PATH):
             restart_needed = True
         current_version_json[key] = version
         with open(VERSION_JSON_PATH, "w") as outfile:
@@ -1033,7 +1068,7 @@ class AltServerDaemon:
         # which stops every app signed with the old certificate from launching. Always run it from the script folder.
         # In Wi-Fi mode it reaches phones through netmuxd
         self.altserver = StartLogged([ALTSERVER_PATH], "altserver-daemon.log", cwd=CURRENT_DIRECTORY,
-                                     env=MuxerEnvironment(Netmuxd_is_on))
+                                     env=AltServerEnvironment(Netmuxd_is_on))
         print(f"AltServer daemon started, log : {LogPath('altserver-daemon.log')}")
 
     def kill(self):
@@ -1276,6 +1311,15 @@ def ParseVersion(text) -> tuple:
 
 
 Ideviceinfo_missing_reported = False
+
+
+def AltServerEnvironment(network):
+    """The AltServer daemon's environment: netmuxd for phones on the network in Wi-Fi mode, and the pairing helper
+    it runs when AltStore's Remote AltServer setup asks for a pairing file."""
+    env = MuxerEnvironment(network) or dict(os.environ)
+    if IsValidResource(PAIRING_HELPER_PATH):
+        env["ALTSERVER_PAIRING_HELPER"] = PAIRING_HELPER_PATH
+    return env
 
 
 def MuxerEnvironment(network):

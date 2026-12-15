@@ -48,6 +48,10 @@ On top of AltServer-Linux `78764512` (`versions.env` pins every source):
   `Connection: close` header, because cpprestsdk always adds `Connection: Keep-Alive`.
 - `patches/upstream/0005-…`: when Apple answers sign-in with `hsc` 434 (anisette data out of sync), AltServer asks the
   anisette server to resynchronize and signs in again once, like AltSign; GrandSlam errors are logged with their `hsc`.
+- `patches/upstream/0006-…`: AltStore 2.3's Remote AltServer setup sends a `PairingFileRequest` over a wired connection,
+  which AltServer 1.5.0 answered with "AltServer does not support this request." AltServer now runs the helper named by
+  `ALTSERVER_PAIRING_HELPER` (`pairing/` in this repository) with the device's UDID and "AltServer on <host name>",
+  and answers with a `PairingFileResponse` holding the remote pairing file it prints, or with the helper's message.
 - `patches/altserver-linux/0002-…`: AltServer-Linux reads that User-Agent from an optional `User-Agent` field of the
   anisette server's JSON and fetches fresh anisette data between sign-in steps.
 - `patches/altserver-linux/0003-…`: AltServer-Linux passes Apple's resync value to the anisette server as `?sim=`.

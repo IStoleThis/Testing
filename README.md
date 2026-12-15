@@ -47,6 +47,10 @@ You only need the `curl` command once. Each time it starts, `main.py` checks thi
 
 `i` installs AltStore. With one phone connected it installs to that phone right away; with several it asks which one. `f` asks for the path of an `.ipa` file and installs that instead.
 
+**Remote AltServer (AltStore 2.3)**
+
+AltStore's Remote AltServer setup (in AltStore's settings) installs apps without a computer once it is set up. Its "Pair with AltServer" step needs this computer once, over USB: plug the phone in, unlock it, press `t` for USB tethered mode, then tap "Pair with AltServer" in AltStore and "Trust" on the phone. AltServer makes the pairing file with the pairing helper from `pairing/` (downloaded to `resource/altserver-pairing`); `logs/altserver-daemon.log` shows how it went. Press `w` afterwards to go back to Wi-Fi mode.
+
 **Known issues**
 
 - NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022). On iOS 26.4 and later, apps it signs (including AltStore) crash on launch, and on iOS 18 and later it can leave other sideloaded apps unverified. On x86_64 and aarch64 this fork downloads AltServer-Linux rebuilt with the fixes from AltServer-Windows 1.7.4 instead, and replaces an existing v0.0.5 binary on the next start (see [altserver/README.md](altserver/README.md)). Other architectures still get v0.0.5, and the script warns before installing on iOS 26.4 or later there.

@@ -1,0 +1,23 @@
+[package]
+name = "altserver-pairing"
+version = "1.0.0"
+edition = "2024"
+description = "Makes the remote pairing file AltStore's Remote AltServer setup asks AltServer for, over USB"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# The library Apple-platform AltServer uses for the same request (through its C interface)
+idevice = { version = "=0.1.68", default-features = false, features = [
+  "aws-lc",
+  "usbmuxd",
+  "core_device_proxy",
+  "tunnel_tcp_stack",
+  "rsd",
+  "xpc",
+  "remote_pairing",
+] }
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+
+[profile.release]
+strip = "symbols"

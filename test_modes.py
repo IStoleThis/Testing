@@ -1,4 +1,6 @@
 import io
+import os
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
@@ -153,10 +155,28 @@ class AltServerEnvironmentTests(unittest.TestCase):
     def test_daemon_uses_netmuxd_in_wifi_mode(self):
         for wifi_on, expected in [(True, "UNIX:" + main.NETMUXD_SOCKET_PATH), (False, None)]:
             with self.subTest(wifi_on=wifi_on), patch.object(main, "Netmuxd_is_on", wifi_on), \
+                    patch.dict(main.os.environ, {}, clear=False), \
                     patch.object(main, "StartLogged") as start, redirect_stdout(io.StringIO()):
+                main.os.environ.pop("USBMUXD_SOCKET_ADDRESS", None)
                 main.AltServerDaemon()
             env = start.call_args.kwargs["env"]
-            self.assertEqual(env and env["USBMUXD_SOCKET_ADDRESS"], expected)
+            self.assertEqual(env.get("USBMUXD_SOCKET_ADDRESS"), expected)
+
+    def test_daemon_gets_the_pairing_helper_in_both_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            helper = os.path.join(directory, "altserver-pairing")
+            with open(helper, "wb") as output:
+                output.write(b"\x7fELFhelper")
+            for wifi_on in (True, False):
+                with self.subTest(wifi_on=wifi_on), patch.object(main, "Netmuxd_is_on", wifi_on), \
+                        patch.object(main, "PAIRING_HELPER_PATH", helper), \
+                        patch.object(main, "StartLogged") as start, redirect_stdout(io.StringIO()):
+                    main.AltServerDaemon()
+                self.assertEqual(start.call_args.kwargs["env"]["ALTSERVER_PAIRING_HELPER"], helper)
+            with patch.object(main, "PAIRING_HELPER_PATH", os.path.join(directory, "missing")), \
+                    patch.object(main, "StartLogged") as start, redirect_stdout(io.StringIO()):
+                main.AltServerDaemon()
+            self.assertNotIn("ALTSERVER_PAIRING_HELPER", start.call_args.kwargs["env"])
 
     def test_install_to_a_phone_on_wifi_uses_netmuxd(self):
         manager = main.InstallationManager()
