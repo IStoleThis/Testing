@@ -67,19 +67,17 @@ PAIRING_HELPER_REPO = "IStoleThis/Testing"
 PAIRING_HELPER_RELEASE = "altserver-pairing-v1.0.0"
 
 # ANISETTE
-# Apple signs you in only with "anisette" data (a device identity and one-time passwords) that a Mac made. Since
-# October 2026 it refuses anisette data made with Apple Music for Android's libraries, which is what Provision's
-# anisette-server (used here before) does, and answers with HTTP 503. The script now gets anisette data from an
-# anisette v3 server that runs on a Mac and serves it to AltServer on 127.0.0.1, in the format AltServer-Linux reads.
-# A v3 server never gets your Apple ID, password or verification codes: it sees your IP address, a random identity
-# this script makes once (ANISETTE_STATE_PATH) and provisioning data. The servers are tried in order.
-# An identity is provisioned for one client info and only used with it: when the client info changes (the server's,
-# or the substitute below), the script provisions a new identity, because Apple rejects the mismatch.
-# Some public servers still advertise a macOS 10.12.6 client profile. Apple has been returning HTTP 503 for that
-# stale profile, so the client replaces that exact legacy profile with a tested, internally matched modern profile.
-# Set both ALTSERVER_ANISETTE_CLIENT_INFO and ALTSERVER_ANISETTE_USER_AGENT together to supply your own matched pair.
-# Set ALTSERVER_ANISETTE_V3_SERVER to use your own server instead.
-ANISETTE_V3_SERVERS = ("https://mac-ani.jkcoxson.com", "https://new.ani.sidestore.io", "https://ani3.stikstore.app")
+# Apple requires anisette data (a device identity and fresh one-time passwords) for account sign-in. This client
+# speaks Dadoum's anisette-v3 protocol, so it can use a self-hosted Dadoum server on this Linux machine as well as
+# compatible remote servers. Start the local server with:
+#   docker compose -f compose.anisette.yml up -d
+# The local endpoint is tried first; if it is unavailable, the compatible public servers are tried next.
+# The server receives a random identity and provisioning data, never your Apple ID, password or verification codes.
+# Keep resource/anisette-v3.json: it stores the identity provisioned for each server. An identity is tied to the
+# server's client_info; when that changes, a fresh identity is provisioned to avoid Apple's identity mismatch.
+# Set ALTSERVER_ANISETTE_V3_SERVER to use only your own server instead of the default list.
+# Set both ALTSERVER_ANISETTE_CLIENT_INFO and ALTSERVER_ANISETTE_USER_AGENT together to override the matched pair.
+ANISETTE_V3_SERVERS = ("http://127.0.0.1:6969", "https://mac-ani.jkcoxson.com", "https://new.ani.sidestore.io", "https://ani3.stikstore.app")
 ANISETTE_HOST = "127.0.0.1"
 # (connect, read) timeouts for anisette servers and Apple's provisioning service. AltServer waits 30 seconds for
 # anisette data, so one server that is down must not use all of it.
