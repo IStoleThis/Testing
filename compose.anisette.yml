@@ -1,0 +1,12 @@
+services:
+  anisette-v3:
+    image: dadoum/anisette-v3-server:latest
+    container_name: anisette-v3
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6969:6969"
+    volumes:
+      - anisette-v3-data:/home/Alcoholic/.config/anisette-v3/lib/
+
+volumes:
+  anisette-v3-data:
