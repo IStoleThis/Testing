@@ -95,8 +95,10 @@ ANISETTE_HOST = "127.0.0.1"
 # (connect, read) timeouts for anisette servers and Apple's provisioning service. AltServer waits 30 seconds for
 # anisette data, so one server that is down must not use all of it.
 ANISETTE_TIMEOUT = (8, 20)
-# Matched profile verified in the November 2026 iloader sign-in report. Used only when a server returns the exact
-# legacy 10.12.6/CFNetwork 811.5.4 pair; otherwise the server's current profile is preserved.
+# The Mac (client info) and matching User-Agent sent to Apple in place of one it refuses (see
+# AnisetteV3.isRefusedMac), for provisioning and sign-in alike. A matched pair from the November 2026 iloader sign-in
+# report (nab138/iloader#1203); Apple accepts current Macs written "Mac OS X". Servers reporting a Mac it accepts are
+# left as they are.
 ANISETTE_MODERN_CLIENT_INFO = "<MacBookAir10,1> <Mac OS X;27.3;26C5035r> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 ANISETTE_MODERN_USER_AGENT = "akd/1.0 CFNetwork/3896.300.31 Darwin/27.3.0"
 # gsa.apple.com's certificate is issued under Apple Root CA, which the usual CA bundles don't include. Requests to
@@ -885,9 +887,23 @@ class AnisetteV3:
             self.client_info[server] = info
         return self.client_info[server]
 
+    # The system in X-MMe-Client-Info, e.g. "<Mac OS X;27.3;26C5035r>" or "<macOS;27.0;26A5378j>"
+    CLIENT_SYSTEM = re.compile(r"<(Mac OS X|macOS);(\d+)[^;>]*;[^>]*>")
+
+    @staticmethod
+    def isRefusedMac(client_info) -> bool:
+        """Whether Apple refuses sign-ins from the Mac a server reports, as measured in December 2026
+        (second-light/Sidelight, docs/sign-in.md):
+        - the system written "macOS", of any version: HTTP 503 at the first password step (since 20 November 2026).
+          mac-ani.jkcoxson.com has reported "<Mac15,7> <macOS;27.0;26A5378j>" since about 18 December;
+        - Mac OS X older than 11, like the 10.12.6 most public servers report: HTTP 403 at the two-factor code steps."""
+        match = AnisetteV3.CLIENT_SYSTEM.search(client_info)
+        return bool(match) and (match.group(1) == "macOS" or int(match.group(2)) < 11)
+
     @staticmethod
     def authenticationInfo(info: dict) -> dict:
-        """Replace only the known stale public-server profile, keeping client info and User-Agent in sync."""
+        """The server's client info and User-Agent, or ANISETTE_MODERN's pair in place of a Mac Apple refuses. The
+        two are always replaced together, so they match."""
         client_override = os.environ.get("ALTSERVER_ANISETTE_CLIENT_INFO", "").strip()
         user_agent_override = os.environ.get("ALTSERVER_ANISETTE_USER_AGENT", "").strip()
         if bool(client_override) != bool(user_agent_override):
@@ -902,9 +918,7 @@ class AnisetteV3:
             result["user_agent"] = user_agent_override
             return result
 
-        legacy_client_info = "<Mac OS X;10.12.6;16G29>"
-        legacy_user_agent = "CFNetwork/811.5.4"
-        if legacy_client_info in result["client_info"] and legacy_user_agent in result["user_agent"]:
+        if AnisetteV3.isRefusedMac(result["client_info"]):
             result["client_info"] = ANISETTE_MODERN_CLIENT_INFO
             result["user_agent"] = ANISETTE_MODERN_USER_AGENT
         return result

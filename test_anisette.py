@@ -23,6 +23,9 @@ USER_AGENT = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
 # What the public Mac servers report, which main.py replaces with ANISETTE_MODERN_CLIENT_INFO
 LEGACY_CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 LEGACY_USER_AGENT = "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
+# What mac-ani.jkcoxson.com reports since December 2026, which Apple answers with HTTP 503
+MACOS_CLIENT_INFO = "<Mac15,7> <macOS;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+MACOS_USER_AGENT = "akd/1.0 CFNetwork/808.1.4"
 START_URL = "https://gsa.apple.com/grandslam/MidService/startMachineProvisioning"
 FINISH_URL = "https://gsa.apple.com/grandslam/MidService/finishMachineProvisioning"
 # Every field AltServer-Linux's AnisetteDataManager reads with jsonVal.at(), so a missing one makes it throw
@@ -304,6 +307,55 @@ class AnisetteV3Tests(unittest.TestCase):
         self.assertEqual((answer["X-MMe-Client-Info"], answer["User-Agent"]),
                          (main.ANISETTE_MODERN_CLIENT_INFO, main.ANISETTE_MODERN_USER_AGENT))
         self.assertEqual(len(self.apple.calls), 3)
+
+    def test_macos_server_profile_is_replaced_before_provisioning_and_sign_in(self):
+        server = self.server()
+        server.client_info, server.user_agent = MACOS_CLIENT_INFO, MACOS_USER_AGENT
+        self.apple.client_info, self.apple.user_agent = main.ANISETTE_MODERN_CLIENT_INFO, main.ANISETTE_MODERN_USER_AGENT
+        with patch.dict(os.environ):
+            os.environ.pop("ALTSERVER_ANISETTE_CLIENT_INFO", None)
+            os.environ.pop("ALTSERVER_ANISETTE_USER_AGENT", None)
+            answer = main.AnisetteV3([server.url], self.state_path).anisette()
+        self.assertEqual((answer["X-MMe-Client-Info"], answer["User-Agent"]),
+                         (main.ANISETTE_MODERN_CLIENT_INFO, main.ANISETTE_MODERN_USER_AGENT))
+        self.assertEqual(len(self.apple.calls), 3)
+
+    def test_identity_set_up_as_the_refused_mac_is_replaced(self):
+        # The state a failed attempt with mac-ani's new client info left behind
+        server = self.server()
+        with patch.object(main.AnisetteV3, "authenticationInfo", staticmethod(lambda info: dict(info))):
+            server.client_info = self.apple.client_info = MACOS_CLIENT_INFO
+            main.AnisetteV3([server.url], self.state_path).anisette()
+        self.apple.client_info, self.apple.user_agent = main.ANISETTE_MODERN_CLIENT_INFO, main.ANISETTE_MODERN_USER_AGENT
+        server.user_agent = MACOS_USER_AGENT
+        answer = main.AnisetteV3([server.url], self.state_path).anisette()
+        self.assertEqual(answer["X-MMe-Client-Info"], main.ANISETTE_MODERN_CLIENT_INFO)
+        self.assertEqual(server.sessions, 2)
+        self.assertEqual(json.loads(Path(self.state_path).read_text())[server.url]["client_info"],
+                         main.ANISETTE_MODERN_CLIENT_INFO)
+
+    def test_which_macs_apple_refuses(self):
+        refused = [MACOS_CLIENT_INFO, LEGACY_CLIENT_INFO,
+                   "<MacBookPro13,2> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.dt.Xcode/3594.4.19)>",
+                   "<MacBookPro18,3> <macOS;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                   "<iMac21,1> <Mac OS X;10.15.7;19H2> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"]
+        accepted = [CLIENT_INFO, main.ANISETTE_MODERN_CLIENT_INFO,
+                    "<MacBookPro17,1> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                    "<iMac21,1> <Mac OS X;11.0;20A2411> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                    "something else entirely"]
+        for client_info in refused:
+            with self.subTest(client_info=client_info):
+                self.assertTrue(main.AnisetteV3.isRefusedMac(client_info))
+        for client_info in accepted:
+            with self.subTest(client_info=client_info):
+                self.assertFalse(main.AnisetteV3.isRefusedMac(client_info))
+
+    def test_an_accepted_mac_keeps_the_servers_user_agent(self):
+        info = {"client_info": CLIENT_INFO, "user_agent": "akd/1.0 CFNetwork/808.1.4"}
+        with patch.dict(os.environ):
+            os.environ.pop("ALTSERVER_ANISETTE_CLIENT_INFO", None)
+            os.environ.pop("ALTSERVER_ANISETTE_USER_AGENT", None)
+            self.assertEqual(main.AnisetteV3.authenticationInfo(info), info)
 
     def test_resync_goes_to_the_server_that_made_the_data(self):
         server = self.server()
