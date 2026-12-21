@@ -21,7 +21,7 @@ class UpdateOptionTests(unittest.TestCase):
         self.output = io.StringIO()
         self.context.enter_context(redirect_stdout(self.output))
         versions = {"AltServer": "r1", "AltStore": "2.3", "Netmuxd": "v0.4.4", "Pairing": "altserver-pairing-v1.0.0",
-                    "Anisette-Server": "2.2.0", "Script": ""}
+                    "Loopback": "altserver-loopback-v1.0.0", "Anisette-Server": "2.2.0", "Script": ""}
         (self.root / "version.json").write_text(json.dumps(versions))
         (self.root / "AltStore.ipa").write_bytes(b"PKold")
         for name, value in {
@@ -34,6 +34,11 @@ class UpdateOptionTests(unittest.TestCase):
             "PAIRING_HELPER_IS_AVAILABLE": True,
             "Latest_Pairing_Version": "altserver-pairing-v1.0.0",
             "Pairing_Helper_URL": "https://example.invalid/altserver-pairing-x86_64-unknown-linux-musl.tar.gz",
+            "LOOPBACK_HELPER_PATH": str(self.root / "altserver-loopback"),
+            "LOOPBACK_HELPER_IS_AVAILABLE": True,
+            "LOOPBACK_STATE_PATH": str(self.root / "wireguard-loopback.conf"),
+            "Latest_Loopback_Version": "altserver-loopback-v1.0.0",
+            "Loopback_Helper_URL": "https://example.invalid/altserver-loopback-x86_64-unknown-linux-musl.tar.gz",
             "Version_Fetched": True,
             "Latest_AltServer_Version": "r1",
             "Latest_AltStore_Version": "2.3.4",
@@ -50,14 +55,37 @@ class UpdateOptionTests(unittest.TestCase):
         self.context.enter_context(patch.object(main, "FetchScript", return_value=script.read_bytes()))
 
     @staticmethod
-    def helper_archive():
+    def helper_archive(name="altserver-pairing"):
         import tarfile
         output = io.BytesIO()
         with tarfile.open(fileobj=output, mode="w:gz") as archive:
-            member = tarfile.TarInfo("altserver-pairing")
+            member = tarfile.TarInfo(name)
             member.size = len(b"\x7fELFhelper")
             archive.addfile(member, io.BytesIO(b"\x7fELFhelper"))
         return output.getvalue()
+
+    def update_loopback(self):
+        current = json.loads((self.root / "version.json").read_text())
+        current["AltStore"] = "2.3.4"
+        current["Loopback"] = "altserver-loopback-v0.9.0"
+        (self.root / "version.json").write_text(json.dumps(current))
+        with patch.object(main, "current_version_json", dict(current)), \
+                patch.object(main.requests, "get",
+                             return_value=Mock(content=self.helper_archive("altserver-loopback"))) as get:
+            restarted = main.Update()
+        get.assert_called_once_with("https://example.invalid/altserver-loopback-x86_64-unknown-linux-musl.tar.gz",
+                                    timeout=120)
+        self.assertEqual((self.root / "altserver-loopback").read_bytes(), b"\x7fELFhelper")
+        self.assertEqual((self.root / "altserver-loopback").stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.stored()["Loopback"], "altserver-loopback-v1.0.0")
+        return restarted
+
+    def test_new_loopback_restarts_the_script_when_it_runs(self):
+        (self.root / "wireguard-loopback.conf").write_text("keys")
+        self.assertTrue(self.update_loopback())
+
+    def test_new_loopback_needs_no_restart_before_it_is_set_up(self):
+        self.assertFalse(self.update_loopback())
 
     def test_new_pairing_helper_is_downloaded_without_a_restart(self):
         current = json.loads((self.root / "version.json").read_text())

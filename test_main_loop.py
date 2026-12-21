@@ -9,7 +9,8 @@ import main
 class MainLoopTests(unittest.TestCase):
     """The menu: i and f install without a y/n question, u restarts by itself, updates at start are installed."""
 
-    def run_main(self, answers, devices=None, update_available=False, update_result=False, netmuxd_answers=True):
+    def run_main(self, answers, devices=None, update_available=False, update_result=False, netmuxd_answers=True,
+                 loopback_set_up=False):
         self.events = []
         self.prompts = []
         answers = iter(answers)
@@ -20,6 +21,9 @@ class MainLoopTests(unittest.TestCase):
 
         devices = devices if devices is not None else [main.iDevice("iPhone", "UDID1")]
         self.daemon = Mock(kill=Mock(side_effect=lambda: self.events.append("kill AltServer")))
+        self.loopback = Mock(isSetUp=Mock(return_value=loopback_set_up),
+                             start=Mock(side_effect=lambda: self.events.append("start loopback")),
+                             kill=Mock(side_effect=lambda: self.events.append("kill loopback")))
         self.installer_runs = []
         self.wifi_sync = Mock(return_value={"UDID1": "on"})
         output = io.StringIO()
@@ -36,6 +40,7 @@ class MainLoopTests(unittest.TestCase):
                 "AnisetteV3Servers": Mock(),
                 "Netmuxd": Mock(side_effect=lambda: self.events.append("start netmuxd") or Mock()),
                 "AltServerDaemon": Mock(return_value=self.daemon),
+                "Loopback": Mock(return_value=self.loopback),
                 "getAnswer": answer,
                 "getSecret": Mock(return_value="hunter2"),
                 "EnableWifiSync": self.wifi_sync,
@@ -76,6 +81,20 @@ class MainLoopTests(unittest.TestCase):
             self.run_main(["f", "/home/me/Delta.ipa", "me@example.com", "e"])
         self.assertEqual(self.installer_runs, ["/home/me/Delta.ipa"])
 
+    def test_v_sets_up_the_wireguard_loopback(self):
+        self.run_main(["v", "e"])
+        self.loopback.setUp.assert_called_once_with()
+
+    def test_a_set_up_loopback_runs_while_the_script_does(self):
+        self.run_main(["e"], loopback_set_up=True)
+        self.loopback.checkAddress.assert_called_once_with()
+        self.assertEqual(self.events[-3:], ["start loopback", "kill AltServer", "kill loopback"])
+
+    def test_no_loopback_is_started_before_it_is_set_up(self):
+        self.run_main(["e"])
+        self.assertNotIn("start loopback", self.events)
+        self.loopback.checkAddress.assert_not_called()
+
     def test_f_with_a_missing_file_does_not_sign_in(self):
         self.run_main(["f", "/does/not/exist.ipa", "e"])
         self.assertEqual(self.installer_runs, [])
@@ -91,7 +110,7 @@ class MainLoopTests(unittest.TestCase):
 
     def test_u_stops_the_background_programs_and_restarts(self):
         self.run_main(["u"], update_result=True)
-        self.assertEqual(self.events[-2:], ["kill AltServer", "restart"])
+        self.assertEqual(self.events[-3:], ["kill AltServer", "kill loopback", "restart"])
 
     def test_u_without_anything_to_restart_for(self):
         self.run_main(["u", "e"], update_result=False)

@@ -28,6 +28,10 @@ class ResourceTests(unittest.TestCase):
             "PAIRING_HELPER_IS_AVAILABLE": False,
             "Latest_Pairing_Version": "",
             "Pairing_Helper_URL": "",
+            "LOOPBACK_HELPER_PATH": str(self.root / "altserver-loopback"),
+            "LOOPBACK_HELPER_IS_AVAILABLE": False,
+            "Latest_Loopback_Version": "",
+            "Loopback_Helper_URL": "",
             "NETMUXD_IS_AVAILABLE": True,
             "Netmuxd_is_on": True,
             "Version_Fetched": False,
@@ -45,6 +49,7 @@ class ResourceTests(unittest.TestCase):
         with patch.object(main, "ARCH", arch), \
                 patch.object(main, "NETMUXD_IS_AVAILABLE", arch in main.NETMUXD_AVAILABLE_ARCHS), \
                 patch.object(main, "PAIRING_HELPER_IS_AVAILABLE", arch in ("x86_64", "aarch64")), \
+                patch.object(main, "LOOPBACK_HELPER_IS_AVAILABLE", arch in ("x86_64", "aarch64")), \
                 patch.object(main.requests, "get", side_effect=[Mock(json=Mock(return_value=r)) for r in responses]):
             return main.FetchVersion()
 
@@ -105,6 +110,29 @@ class ResourceTests(unittest.TestCase):
         with patch.object(main.requests, "get", return_value=response):
             main.DownloadResource("https://example.invalid/altserver-pairing.tar.gz", main.PAIRING_HELPER_PATH)
         self.assertEqual(Path(main.PAIRING_HELPER_PATH).read_bytes(), b"\x7fELFtest")
+
+    def test_loopback_comes_from_this_repositorys_release(self):
+        for arch in ["x86_64", "aarch64"]:
+            with self.subTest(arch=arch):
+                versions = self.fetch_version(arch)
+                self.assertEqual(main.Loopback_Helper_URL, f"https://github.com/{main.LOOPBACK_HELPER_REPO}/releases/"
+                                                           f"download/{main.LOOPBACK_HELPER_RELEASE}/"
+                                                           f"altserver-loopback-{arch}-unknown-linux-musl.tar.gz")
+                self.assertEqual(versions["Loopback"], main.LOOPBACK_HELPER_RELEASE)
+        versions = self.fetch_version("armv7")
+        self.assertNotIn("Loopback", versions)
+        self.assertEqual(main.Loopback_Helper_URL, "")
+
+    def test_loopback_release_tag_matches_versions_env(self):
+        values = dict(line.split("=", 1) for line in Path(main.__file__).with_name("loopback").joinpath(
+            "versions.env").read_text().splitlines() if line and not line.startswith("#"))
+        self.assertEqual(values["RELEASE_TAG"], main.LOOPBACK_HELPER_RELEASE)
+
+    def test_loopback_archive(self):
+        response = Mock(content=self.archive("altserver-loopback"))
+        with patch.object(main.requests, "get", return_value=response):
+            main.DownloadResource("https://example.invalid/altserver-loopback.tar.gz", main.LOOPBACK_HELPER_PATH)
+        self.assertEqual(Path(main.LOOPBACK_HELPER_PATH).read_bytes(), b"\x7fELFtest")
 
     def test_architecture_without_a_build_uses_usb(self):
         self.fetch_version("armv7")
