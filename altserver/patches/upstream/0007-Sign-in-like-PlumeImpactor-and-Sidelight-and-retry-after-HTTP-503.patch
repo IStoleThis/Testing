@@ -18,7 +18,7 @@ all, 7 and then 14 seconds apart, like isideload (illixion/Apparition 80059f6). 
 Applies after 0006, to upstream_repo (AltServer-Windows 1.5.0) in NyaMisty/AltServer-Linux.
 ---
 diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
-index 4e8f5e6..60e7cd4 100755
+index 4e8f5e6..dad0555 100755
 --- a/AltSign/AppleAPI+Authentication.cpp
 +++ b/AltSign/AppleAPI+Authentication.cpp
 @@ -17,7 +17,11 @@ extern "C" {
@@ -33,7 +33,7 @@ index 4e8f5e6..60e7cd4 100755
  
  using namespace std;
  using namespace utility;                    // Common utilities like string conversions
-@@ -281,6 +285,57 @@ std::shared_ptr<AnisetteData> AppleAPI::ResyncAnisetteData(std::string sim)
+@@ -281,6 +285,58 @@ std::shared_ptr<AnisetteData> AppleAPI::ResyncAnisetteData(std::string sim)
  	return anisetteData;
  }
  
@@ -43,9 +43,10 @@ index 4e8f5e6..60e7cd4 100755
 +// around 18 December 2026.
 +plist_t ALTGrandSlamClientData(std::shared_ptr<AnisetteData> anisetteData)
 +{
-+	// In UTC, like the anisette servers' own X-Apple-I-Client-Time
++	// The current time in UTC, like the anisette servers' own X-Apple-I-Client-Time. Not anisetteData->date(): main.py
++	// sends that in local time for AltServer-Linux to read back, which is an hour off during daylight saving time.
 +	char clientTime[32];
-+	time_t seconds = anisetteData->date().tv_sec;
++	time_t seconds = ::time(nullptr);
 +	struct tm utc;
 +	gmtime_r(&seconds, &utc);
 +	strftime(clientTime, sizeof clientTime, "%Y-%m-%dT%H:%M:%SZ", &utc);
@@ -91,7 +92,7 @@ index 4e8f5e6..60e7cd4 100755
  uint64_t ALTGrandSlamHSC(plist_t statusDictionary)
  {
  	uint64_t hsc = 0;
-@@ -337,11 +392,21 @@ std::optional<std::string> ALTAnisetteResyncData(plist_t response)
+@@ -337,11 +393,21 @@ std::optional<std::string> ALTAnisetteResyncData(plist_t response)
  	return sim;
  }
  
@@ -116,7 +117,7 @@ index 4e8f5e6..60e7cd4 100755
  {
  	if (RNG == nullptr)
  	{
-@@ -351,27 +416,6 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+@@ -351,27 +417,6 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
  	auto adsidValue = std::make_shared<std::string>("");
  	auto sessionValue = std::make_shared<AppleAPISession>();
  
@@ -144,7 +145,7 @@ index 4e8f5e6..60e7cd4 100755
  	/* Begin CoreCrypto Logic */
  	ccsrp_const_gp_t gp = ccsrp_gp_rfc5054_2048();
  
-@@ -405,16 +449,10 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+@@ -405,16 +450,10 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
  		plist_array_append_item(psPlist, plist_new_string(value.c_str()));
  	}	
  
@@ -162,7 +163,7 @@ index 4e8f5e6..60e7cd4 100755
  		{ "u", plist_new_string(appleID.c_str()) },
  		{ "o", plist_new_string("init") }
  	};
-@@ -423,16 +461,7 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+@@ -423,16 +462,7 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
  	// it once and send init again with the same SRP values. Later steps use the resynchronized data (AltSign 5ba595a).
  	auto currentAnisetteData = std::make_shared<std::shared_ptr<AnisetteData>>(anisetteData);
  	auto makeInitParameters = [=](std::shared_ptr<AnisetteData> anisetteData) {
@@ -180,7 +181,7 @@ index 4e8f5e6..60e7cd4 100755
  
  		auto psPlist = plist_new_array();
  		plist_array_append_item(psPlist, plist_new_string("s2k"));
-@@ -536,37 +565,10 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+@@ -536,37 +566,10 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
  			throw APIError(APIErrorCode::AuthenticationHandshakeFailed);
  		}
  
@@ -219,7 +220,7 @@ index 4e8f5e6..60e7cd4 100755
  			{ "u", plist_new_string(appleID.c_str()) },
  			{ "o", plist_new_string("complete") }
  		};
-@@ -794,32 +796,7 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+@@ -794,32 +797,7 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
  					// anisette data (AltSign).
  					auto tokenAnisetteData = this->RefreshAnisetteData(anisetteData);
  
@@ -253,7 +254,7 @@ index 4e8f5e6..60e7cd4 100755
  
  					std::map<std::string, plist_t> parameters = {
  						{ "u", plist_new_string(adsid) },
-@@ -845,7 +822,30 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+@@ -845,7 +823,30 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
  				}
  			});
  
@@ -285,7 +286,7 @@ index 4e8f5e6..60e7cd4 100755
  }
  
  pplx::task<std::string> AppleAPI::FetchAuthToken(std::map<std::string, plist_t> requestParameters, std::vector<unsigned char> sk, std::shared_ptr<AnisetteData> anisetteData)
-@@ -1143,6 +1143,22 @@ pplx::task<std::shared_ptr<Account>> AppleAPI::FetchAccount(std::shared_ptr<Appl
+@@ -1143,6 +1144,22 @@ pplx::task<std::shared_ptr<Account>> AppleAPI::FetchAccount(std::shared_ptr<Appl
  pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, plist_t> requestParameters,
  	std::shared_ptr<AnisetteData> anisetteData)
  {
@@ -308,7 +309,7 @@ index 4e8f5e6..60e7cd4 100755
  	auto header = plist_new_dict();
  	plist_dict_set_item(header, "Version", plist_new_string("1.0.1"));
  
-@@ -1167,15 +1183,14 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+@@ -1167,15 +1184,14 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
  	uint32_t length = 0;
  	plist_to_xml(plist, &plistXML, &length);
  
@@ -329,7 +330,7 @@ index 4e8f5e6..60e7cd4 100755
  		{L"User-Agent", WideStringFromString(this->authenticationUserAgent())}
  	};
  
-@@ -1203,6 +1218,7 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+@@ -1203,6 +1219,7 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
  		.then([=](http_response response)
  			{
  				odslog("Received auth response status code: " << response.status_code());
@@ -337,7 +338,7 @@ index 4e8f5e6..60e7cd4 100755
  
  				if (response.status_code() >= 500)
  				{
-@@ -1212,6 +1228,17 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+@@ -1212,6 +1229,17 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
  			})
  				.then([=](std::vector<unsigned char> compressedData)
  					{
