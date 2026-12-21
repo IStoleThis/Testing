@@ -4,3 +4,5 @@ resource
 version.json
 logs
 __pycache__
+wireguard-loopback.conf
+wireguard-loopback.part

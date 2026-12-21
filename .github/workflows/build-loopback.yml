@@ -1,0 +1,113 @@
+name: Build WireGuard loopback
+
+# Builds loopback/ (altserver-loopback) as static binaries that start on any x86-64 or ARMv8 processor and publishes
+# them as a release that main.py downloads. It answers the phone's WireGuard tunnel and sends AltStore's traffic for
+# 10.7.0.1 back to the phone, in place of LocalDevVPN (see loopback/README.md).
+
+on:
+  push:
+    paths:
+      - "loopback/**"
+      - ".github/workflows/build-loopback.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            cflags: -march=x86-64 -mtune=generic
+            qemu: qemu-x86_64
+            qemu_cpus: Nehalem Westmere Denverton-v2
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            cflags: -march=armv8-a
+            qemu: qemu-aarch64
+            qemu_cpus: cortex-a53
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # As for the pairing helper: in Alpine, Rust links it statically, and the C code (ring) gets only the baseline
+      # instruction set, picking its faster routines at runtime
+      - name: Build and test
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/loopback:/src" -w /src \
+            -e CFLAGS="${{ matrix.cflags }}" -e CXXFLAGS="${{ matrix.cflags }}" \
+            rust:1-alpine sh -c 'apk add --no-cache build-base perl linux-headers &&
+              rustc --version && cargo test --release --locked && cargo build --release --locked'
+
+      # The self-test runs a WireGuard handshake and a packet through the loopback, so the encryption runs too
+      - name: Check the binary
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
+          bin="$GITHUB_WORKSPACE/loopback/target/release/altserver-loopback"
+          file "$bin"
+          file "$bin" | grep -Eq "statically linked|static-pie linked"
+          "$bin" --version | grep -q "altserver-loopback"
+          "$bin" self-test | grep -q "self-test passed"
+          for cpu in ${{ matrix.qemu_cpus }}; do
+            echo "== $cpu"
+            ${{ matrix.qemu }} -cpu "$cpu" "$bin" --version | grep -q "altserver-loopback"
+            ${{ matrix.qemu }} -cpu "$cpu" "$bin" self-test | grep -q "self-test passed"
+          done
+          # It listens on IPv6 and IPv4, for a phone that reaches a DNS name over either
+          "$bin" show "$RUNNER_TEMP/state.conf" 127.0.0.1 > /dev/null
+          "$bin" serve "$RUNNER_TEMP/state.conf" > serve.log 2>&1 &
+          pid=$!
+          sleep 1
+          cat serve.log
+          ss -ulnH | grep 51820
+          ss -ulnH | grep -Eq '(\[::\]|\*):51820'
+          kill "$pid"
+          # Without keys it must say so and exit with 1
+          set +e
+          "$bin" serve "$RUNNER_TEMP/missing.conf" 2> err.txt
+          status=$?
+          set -e
+          cat err.txt
+          test "$status" = 1
+          grep -q "doesn't exist yet" err.txt
+          mkdir -p dist
+          tar czf "dist/altserver-loopback-${{ matrix.target }}.tar.gz" -C "$(dirname "$bin")" altserver-loopback
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: altserver-loopback-${{ matrix.arch }}
+          path: dist/altserver-loopback-${{ matrix.target }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source loopback/versions.env
+          test -f dist/altserver-loopback-x86_64-unknown-linux-musl.tar.gz
+          test -f dist/altserver-loopback-aarch64-unknown-linux-musl.tar.gz
+          (cd dist && sha256sum altserver-loopback-* > SHA256SUMS && cat SHA256SUMS)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --prerelease \
+              --title "WireGuard loopback for AltStore's Remote AltServer ($RELEASE_TAG)" \
+              --notes "altserver-loopback: answers the phone's WireGuard tunnel and sends AltStore's traffic for 10.7.0.1 back to the phone, in place of LocalDevVPN. Static binaries for any x86-64 or ARMv8 processor. Built by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from loopback/ in this repository."
+          fi

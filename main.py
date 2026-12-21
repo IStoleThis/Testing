@@ -25,6 +25,7 @@ import uuid
 import http.server
 import urllib.parse
 import requests.certs
+import ipaddress
 
 
 # Developer settings
@@ -65,6 +66,18 @@ NETMUXD_RELEASE = "netmuxd-v0.4.4-r2"
 # PAIRING_HELPER_RELEASE equal to RELEASE_TAG in pairing/versions.env.
 PAIRING_HELPER_REPO = "IStoleThis/Testing"
 PAIRING_HELPER_RELEASE = "altserver-pairing-v1.0.0"
+
+# WIREGUARD LOOPBACK
+# After setup, AltStore's Remote AltServer installs apps by connecting to the phone's own pairing service at 10.7.0.1,
+# which an app can only reach through a VPN that sends the packets straight back to the phone. LocalDevVPN did that on
+# the phone, but Apple removed it from the App Store in December 2026. The WireGuard app can't do it by itself: the
+# other end of its tunnel has to send the packets back. AltStore doesn't do that (SideStore and StikDebug now do it in
+# their own apps), so this helper (built from the loopback folder) does it on this computer, while the script runs.
+# Keep LOOPBACK_HELPER_RELEASE equal to RELEASE_TAG in loopback/versions.env.
+LOOPBACK_HELPER_REPO = "IStoleThis/Testing"
+LOOPBACK_HELPER_RELEASE = "altserver-loopback-v1.0.0"
+# The UDP port the phone's WireGuard tunnel connects to, unless ListenPort in the keys file says otherwise
+LOOPBACK_PORT = 51820
 
 # ANISETTE
 # Apple requires anisette data (a device identity and fresh one-time passwords) for account sign-in. This client
@@ -158,6 +171,7 @@ if ARCH == "armv7l":
 NETMUXD_AVAILABLE_ARCHS = ("x86_64", "aarch64")
 NETMUXD_IS_AVAILABLE = ARCH in NETMUXD_AVAILABLE_ARCHS
 PAIRING_HELPER_IS_AVAILABLE = ARCH in ("x86_64", "aarch64")
+LOOPBACK_HELPER_IS_AVAILABLE = ARCH in ("x86_64", "aarch64")
 Netmuxd_is_on = True if NETMUXD_IS_AVAILABLE else False
 
 
@@ -175,6 +189,7 @@ Latest_AltStore_Version = ""
 Latest_AltStore_MinOS = ""
 Latest_Netmuxd_Version = ""
 Latest_Pairing_Version = ""
+Latest_Loopback_Version = ""
 
 # PATH AND URL
 """
@@ -194,6 +209,12 @@ Netmuxd_URL = ""
 PAIRING_HELPER_PATH = os.path.join(RESOURCE_DIRECTORY, "altserver-pairing")
 Pairing_Helper_URL = ""
 
+LOOPBACK_HELPER_PATH = os.path.join(RESOURCE_DIRECTORY, "altserver-loopback")
+Loopback_Helper_URL = ""
+# The WireGuard keys of the loopback. Next to main.py rather than in resource, which is deleted when version.json is
+# missing: new keys would need the phone's tunnel to be set up again.
+LOOPBACK_STATE_PATH = os.path.join(CURRENT_DIRECTORY, "wireguard-loopback.conf")
+
 # The anisette identity this script provisioned with each anisette v3 server
 ANISETTE_STATE_PATH = os.path.join(RESOURCE_DIRECTORY, "anisette-v3.json")
 APPLE_CA_BUNDLE_PATH = os.path.join(RESOURCE_DIRECTORY, "apple-ca-bundle.pem")
@@ -209,6 +230,7 @@ AltServer_Is_Updatable = False
 AltStore_Is_Updatable = False
 Nermuxd_Is_Updatable = False
 Pairing_Is_Updatable = False
+Loopback_Is_Updatable = False
 
 
 Version_Fetched = False
@@ -265,7 +287,7 @@ def FetchVersion() -> dict:
     print("Fetching version ...")
 
     global Latest_AltServer_Version, Latest_AltStore_Version, Latest_AltStore_MinOS, Latest_Netmuxd_Version
-    global Latest_Pairing_Version
+    global Latest_Pairing_Version, Latest_Loopback_Version
 
     AltStore_Source = requests.get(
         "https://cdn.altstore.io/file/altstore/apps.json", timeout=HTTP_TIMEOUT)
@@ -283,8 +305,9 @@ def FetchVersion() -> dict:
         Latest_AltServer_Version = GitHubLatestRelease("NyaMisty/AltServer-Linux")["tag_name"]
     Latest_Netmuxd_Version = NETMUXD_RELEASE
     Latest_Pairing_Version = PAIRING_HELPER_RELEASE if PAIRING_HELPER_IS_AVAILABLE else ""
+    Latest_Loopback_Version = LOOPBACK_HELPER_RELEASE if LOOPBACK_HELPER_IS_AVAILABLE else ""
 
-    global Altserver_URL, AltStore_URL, Netmuxd_URL, Pairing_Helper_URL, Version_Fetched
+    global Altserver_URL, AltStore_URL, Netmuxd_URL, Pairing_Helper_URL, Loopback_Helper_URL, Version_Fetched
 
     if UsesPatchedAltServer():
         Altserver_URL = f"https://github.com/{ALTSERVER_REPO}/releases/download/{ALTSERVER_RELEASE}/AltServer-{ARCH}"
@@ -295,6 +318,8 @@ def FetchVersion() -> dict:
                    f"netmuxd-{ARCH}-unknown-linux-musl.tar.gz") if NETMUXD_IS_AVAILABLE else ""
     Pairing_Helper_URL = (f"https://github.com/{PAIRING_HELPER_REPO}/releases/download/{PAIRING_HELPER_RELEASE}/"
                           f"altserver-pairing-{ARCH}-unknown-linux-musl.tar.gz") if PAIRING_HELPER_IS_AVAILABLE else ""
+    Loopback_Helper_URL = (f"https://github.com/{LOOPBACK_HELPER_REPO}/releases/download/{LOOPBACK_HELPER_RELEASE}/"
+                           f"altserver-loopback-{ARCH}-unknown-linux-musl.tar.gz") if LOOPBACK_HELPER_IS_AVAILABLE else ""
     AltStore_URL = AltStore_Response["downloadURL"]
 
     Version_Fetched = True
@@ -303,6 +328,8 @@ def FetchVersion() -> dict:
     json_data = {"AltServer": Latest_AltServer_Version, "AltStore": Latest_AltStore_Version, "Netmuxd": Latest_Netmuxd_Version}
     if PAIRING_HELPER_IS_AVAILABLE:
         json_data["Pairing"] = Latest_Pairing_Version
+    if LOOPBACK_HELPER_IS_AVAILABLE:
+        json_data["Loopback"] = Latest_Loopback_Version
     DebugPrint(json_data)
     return json_data
 
@@ -320,7 +347,7 @@ def DownloadResource(url, path):
     response.raise_for_status()
     data = response.content
     if url.endswith(".tar.gz"):
-        # netmuxd and the pairing helper: one executable, named like the file it replaces
+        # netmuxd and the helpers: one executable, named like the file it replaces
         name = os.path.basename(path)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
             members = [member for member in archive.getmembers()
@@ -347,6 +374,8 @@ def CheckResource():
         resources.append(NETMUXD_PATH)
     if PAIRING_HELPER_IS_AVAILABLE:
         resources.append(PAIRING_HELPER_PATH)
+    if LOOPBACK_HELPER_IS_AVAILABLE:
+        resources.append(LOOPBACK_HELPER_PATH)
     stored_version_json = {}
     if os.path.exists(VERSION_JSON_PATH):
         with open(VERSION_JSON_PATH) as version_file:
@@ -402,6 +431,12 @@ def CheckResource():
         DebugPrint(Pairing_Helper_URL)
         DownloadResource(Pairing_Helper_URL, PAIRING_HELPER_PATH)
         current_version_json["Pairing"] = Latest_Pairing_Version
+    # WireGuard loopback
+    if LOOPBACK_HELPER_IS_AVAILABLE and not IsValidResource(LOOPBACK_HELPER_PATH):
+        print(f"Downloading the WireGuard loopback {Latest_Loopback_Version}")
+        DebugPrint(Loopback_Helper_URL)
+        DownloadResource(Loopback_Helper_URL, LOOPBACK_HELPER_PATH)
+        current_version_json["Loopback"] = Latest_Loopback_Version
 
     # Write updated json data into version.json
     with open(VERSION_JSON_PATH, "w") as outfile:
@@ -413,8 +448,9 @@ def CheckResource():
     if os.path.exists(NETMUXD_PATH) and not os.access(NETMUXD_PATH, os.X_OK):
         print("Setting netmuxd exec permission")
         os.chmod(NETMUXD_PATH, 0o755)
-    if os.path.exists(PAIRING_HELPER_PATH) and not os.access(PAIRING_HELPER_PATH, os.X_OK):
-        os.chmod(PAIRING_HELPER_PATH, 0o755)
+    for helper in (PAIRING_HELPER_PATH, LOOPBACK_HELPER_PATH):
+        if os.path.exists(helper) and not os.access(helper, os.X_OK):
+            os.chmod(helper, 0o755)
 
     DebugPrint(subprocess.run(["ls", "-al", RESOURCE_DIRECTORY], capture_output=True, text=True).stdout)
 
@@ -441,13 +477,16 @@ def CheckUpdate() -> bool:
         return False
 
     global AltServer_Is_Updatable, AltStore_Is_Updatable, Nermuxd_Is_Updatable, Pairing_Is_Updatable
+    global Loopback_Is_Updatable
     # Recomputed on every check, so a finished update is not reported again
     AltServer_Is_Updatable = outdated("AltServer", Latest_AltServer_Version)
     AltStore_Is_Updatable = outdated("AltStore", Latest_AltStore_Version)
     Nermuxd_Is_Updatable = NETMUXD_IS_AVAILABLE and outdated("Netmuxd", Latest_Netmuxd_Version)
     Pairing_Is_Updatable = PAIRING_HELPER_IS_AVAILABLE and outdated("Pairing", Latest_Pairing_Version)
+    Loopback_Is_Updatable = LOOPBACK_HELPER_IS_AVAILABLE and outdated("Loopback", Latest_Loopback_Version)
 
-    return AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable or Pairing_Is_Updatable
+    return (AltServer_Is_Updatable or AltStore_Is_Updatable or Nermuxd_Is_Updatable or Pairing_Is_Updatable
+            or Loopback_Is_Updatable)
 
 
 def DownloadUpdates() -> bool:
@@ -461,6 +500,7 @@ def DownloadUpdates() -> bool:
         (AltStore_Is_Updatable, "AltStore", AltStore_URL, ALTSTORE_PATH, Latest_AltStore_Version),
         (Nermuxd_Is_Updatable, "Netmuxd", Netmuxd_URL, NETMUXD_PATH, Latest_Netmuxd_Version),
         (Pairing_Is_Updatable, "Pairing", Pairing_Helper_URL, PAIRING_HELPER_PATH, Latest_Pairing_Version),
+        (Loopback_Is_Updatable, "Loopback", Loopback_Helper_URL, LOOPBACK_HELPER_PATH, Latest_Loopback_Version),
     ]:
         if not updatable:
             continue
@@ -473,8 +513,9 @@ def DownloadUpdates() -> bool:
             continue
         if path != ALTSTORE_PATH:
             os.chmod(path, 0o755)
-        # The pairing helper runs only when AltStore asks for a pairing file, so it needs no restart
-        if path in (ALTSERVER_PATH, NETMUXD_PATH):
+        # The pairing helper runs only when AltStore asks for a pairing file, so it needs no restart. The WireGuard
+        # loopback runs in the background once it is set up
+        if path in (ALTSERVER_PATH, NETMUXD_PATH) or (path == LOOPBACK_HELPER_PATH and os.path.isfile(LOOPBACK_STATE_PATH)):
             restart_needed = True
         current_version_json[key] = version
         with open(VERSION_JSON_PATH, "w") as outfile:
@@ -1075,6 +1116,135 @@ class AltServerDaemon:
     def restart(self):
         self.kill()
         self.start()
+
+
+def LanAddress() -> str:
+    """This computer's IPv4 address on the network its default route goes through: the one a phone on the same
+    Wi-Fi reaches it at. Nothing is sent, connecting a UDP socket only picks the route."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def EndpointHost(endpoint) -> str:
+    """The host of host:port or [IPv6]:port"""
+    host = endpoint.rsplit(":", 1)[0] if endpoint.count(":") == 1 or endpoint.startswith("[") else endpoint
+    return host.strip("[]")
+
+
+LOOPBACK_STEPS = """
+On the iPhone, in the WireGuard app (free on the App Store) :
+  1. Tap + (or Add a tunnel), then Create from QR code, and scan the code above
+  2. Name the tunnel, e.g. AltStore, and allow adding the VPN configuration
+  3. Turn LocalDevVPN off (only one VPN can be on at a time) and turn the WireGuard tunnel on
+AltStore's Remote AltServer status (Settings > Remote AltServer) should then say Connected.
+
+Only traffic for 10.7.0.1 goes through the tunnel, so the rest of the phone's traffic is unchanged.
+The phone has to be on Wi-Fi and reach this computer, and this script has to be running.
+What happens is logged in {log}
+"""
+
+
+class Loopback:
+    """The WireGuard tunnel that stands in for LocalDevVPN: altserver-loopback answers it on this computer and sends
+    everything the phone addresses to 10.7.0.1 back to the phone, so AltStore's Remote AltServer reaches the phone's
+    own pairing service."""
+
+    LOG = "loopback.log"
+
+    def __init__(self):
+        self.process = None
+
+    @staticmethod
+    def isAvailable() -> bool:
+        return LOOPBACK_HELPER_IS_AVAILABLE and IsValidResource(LOOPBACK_HELPER_PATH)
+
+    @staticmethod
+    def isSetUp() -> bool:
+        return os.path.isfile(LOOPBACK_STATE_PATH)
+
+    def isRunning(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def start(self) -> bool:
+        if self.isRunning():
+            return True
+        if not (self.isAvailable() and self.isSetUp()):
+            return False
+        self.process = StartLogged([LOOPBACK_HELPER_PATH, "serve", LOOPBACK_STATE_PATH], self.LOG)
+        try:
+            # It stops right away when it can't use its port or keys
+            self.process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            print(f"WireGuard loopback started, log : {LogPath(self.LOG)}")
+            return True
+        print(f"The WireGuard loopback stopped right away, see {LogPath(self.LOG)}")
+        self.process = None
+        return False
+
+    def kill(self):
+        StopProcess(self.process)
+        self.process = None
+
+    @staticmethod
+    def savedEndpoint() -> str:
+        if not (Loopback.isAvailable() and Loopback.isSetUp()):
+            return ""
+        result = subprocess.run([LOOPBACK_HELPER_PATH, "endpoint", LOOPBACK_STATE_PATH], capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    def checkAddress(self):
+        """At start: warns when the phone's tunnel points at a local address this computer no longer has."""
+        saved = EndpointHost(self.savedEndpoint())
+        current = LanAddress()
+        try:
+            local = ipaddress.ip_address(saved).is_private
+        except ValueError:
+            # A name, e.g. for use away from home, which keeps working when the address changes
+            return
+        if local and current and saved != current:
+            print(f"\nThis computer's address changed from {saved} to {current} since the phone's WireGuard tunnel was "
+                  "set up, so the phone can't reach it. Press v and scan the new QR code.\n")
+
+    def setUp(self):
+        """The v option: shows the phone's tunnel as a QR code and starts answering it."""
+        if not LOOPBACK_HELPER_IS_AVAILABLE:
+            print(f"The WireGuard loopback isn't built for {ARCH}")
+            return
+        if not IsValidResource(LOOPBACK_HELPER_PATH):
+            print("The WireGuard loopback hasn't been downloaded yet, press u to download it")
+            return
+        lan = LanAddress()
+        suggestion = self.savedEndpoint() or (f"{lan}:{LOOPBACK_PORT}" if lan else "")
+        print("\nThe WireGuard app on the iPhone connects to this computer, which sends AltStore's traffic for the "
+              "phone back to it.\nAway from home, that needs your router to forward UDP port "
+              f"{LOOPBACK_PORT} to this computer, and your public address or DNS name here instead.")
+        prompt = f"Address the phone reaches this computer at [{suggestion}] : " if suggestion else \
+            "Address the phone reaches this computer at (IP address or name) : "
+        endpoint = getAnswer(prompt).strip() or suggestion
+        if not endpoint:
+            print("No address entered")
+            return
+        print("\nMake the terminal window tall enough for the whole code:\n")
+        if subprocess.run([LOOPBACK_HELPER_PATH, "show", LOOPBACK_STATE_PATH, endpoint]).returncode != 0:
+            return
+        print(LOOPBACK_STEPS.format(log=LogPath(self.LOG)))
+        FirewallHint(LOOPBACK_PORT)
+        self.start()
+
+
+def FirewallHint(port):
+    """ufw drops the phone's packets when it is on and the port isn't allowed (it's off by default on Linux Mint)"""
+    if not shutil.which("ufw"):
+        return
+    result = subprocess.run(["sudo", "-n", "ufw", "status"], capture_output=True, text=True)
+    if result.returncode != 0 or "Status: active" not in result.stdout:
+        return
+    if not re.search(rf"^{port}(/udp)?\s.*ALLOW", result.stdout, re.MULTILINE):
+        print(f"The firewall (ufw) is on and may block the phone. Allow it with : sudo ufw allow {port}/udp\n")
 
 
 def PIDsOf(name) -> list:
@@ -1910,6 +2080,11 @@ def main():
     anisette.prepare()
     netmuxd = Netmuxd()
     altserverdaemon = AltServerDaemon()
+    # Once it's set up (the v option), the phone's WireGuard tunnel is answered whenever the script runs
+    loopback = Loopback()
+    if loopback.isSetUp():
+        loopback.checkAddress()
+        loopback.start()
     if Netmuxd_is_on and not WaitForMuxer(NETMUXD_SOCKET_PATH):
         print("Wi-Fi mode : netmuxd isn't answering")
         DiagnoseNetmuxd(netmuxd)
@@ -1922,6 +2097,7 @@ def main():
             return
         stopped = True
         altserverdaemon.kill()
+        loopback.kill()
         anisette.kill()
         if Netmuxd_is_on:
             netmuxd.kill()
@@ -1968,6 +2144,9 @@ def main():
         elif option == 't':
             SwitchToTether(netmuxd, altserverdaemon)
 
+        elif option == 'v':
+            loopback.setUp()
+
         elif option == 'e':
             stopAll()
             break
@@ -2006,6 +2185,9 @@ OPTIONS
         Wi-Fi sync turned on, which it needs to be found over Wi-Fi
     t, --Switch to usb tethered daemon mode
         Switch and restart to usb tethered daemon mode to refresh apps or AltStore
+    v, --Set up the WireGuard loopback
+        Use the WireGuard app instead of LocalDevVPN for AltStore's Remote AltServer : shows the tunnel as a
+        QR code to scan in WireGuard, and answers it on this computer whenever the script runs
     e, --Exit
         Exit script
     h, --Help
@@ -2013,7 +2195,7 @@ OPTIONS
     p, --Pair
         Show paired devices
     u, --Update
-        Update AltServer, AltStore, netmuxd and this script, and restart it
+        Update AltServer, AltStore, netmuxd, the helpers and this script, and restart it
 
 Logs of the background processes are in the logs folder next to main.py
 

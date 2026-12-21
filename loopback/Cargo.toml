@@ -1,0 +1,16 @@
+[package]
+name = "altserver-loopback"
+version = "1.0.0"
+edition = "2021"
+description = "Answers the phone's WireGuard tunnel and sends 10.7.0.1 traffic back to the phone, like LocalDevVPN"
+publish = false
+
+[dependencies]
+boringtun = { version = "=0.7.1", default-features = false }
+base64 = "0.22"
+libc = "0.2"
+qrcode = { version = "0.14", default-features = false }
+socket2 = "0.5"
+
+[profile.release]
+strip = "symbols"
