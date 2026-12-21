@@ -10,6 +10,8 @@ It's a script to make the operation of AltServer-Linux easier so you could sidel
 - [x] WiFi Installation
 - [x] Tethered Refreshing
 - [x] Tethered Installation
+- [x] Remote Refreshing
+- [x] Remote Installation
 - [x] Install your own iPA file by entering the absolute path
 - [x] Script Updating
 - [x] Independently Resource Updating
@@ -114,6 +116,8 @@ then
 # Credits
 
 [NyaMisty](https://github.com/NyaMisty) for [AltServer-Linux](https://github.com/NyaMisty/AltServer-Linux)
+
+[powenn](https://github.com/powenn) for [AltServer-Linux-PyScript](https://github.com/powenn/AltServer-Linux-PyScript)
 
 [jkcoxson](https://github.com/jkcoxson) for [netmuxd](https://github.com/jkcoxson/netmuxd)
 
