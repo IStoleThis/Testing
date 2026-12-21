@@ -1,0 +1,376 @@
+Subject: [PATCH] Sign in like PlumeImpactor and Sidelight, and retry after HTTP 503
+
+Since mac-ani.jkcoxson.com changed its anisette data (about 18 December 2026), GrandSlam accepts init from the
+MacBookPro17,1 / Mac OS X 27.2.1 identity and answers complete with HTTP 503. PlumeImpactor (2a59d7f) and Sidelight sign
+in through the same server as the same Mac, with two differences from AltSign's requests:
+
+- headers: Content-Type, Accept */*, User-Agent and X-MMe-Client-Info only, without X-Xcode-Version and
+  X-Apple-App-Info;
+- cpd: every anisette value (client time, time zone, locale, MD-LU, MD-RINFO and serial number too), not only the
+  one-time password, machine ID and device ID.
+
+Init, complete and the app token request now send the same (ALTGrandSlamClientData).
+
+GrandSlam also sometimes answers 503 partway through the password steps to a request it accepts moments later. After HTTP
+503 at init or complete, Authenticate() starts the whole negotiation again with fresh anisette data, three attempts in
+all, 7 and then 14 seconds apart, like isideload (illixion/Apparition 80059f6). The log says what Apple answered.
+
+Applies after 0006, to upstream_repo (AltServer-Windows 1.5.0) in NyaMisty/AltServer-Linux.
+---
+diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
+index 4e8f5e6..60e7cd4 100755
+--- a/AltSign/AppleAPI+Authentication.cpp
++++ b/AltSign/AppleAPI+Authentication.cpp
+@@ -17,7 +17,11 @@ extern "C" {
+ #include <corecrypto/ccpad.h>
+ }
+ 
++#include <algorithm>
++#include <cctype>
++#include <chrono>
+ #include <ostream>
++#include <thread>
+ 
+ using namespace std;
+ using namespace utility;                    // Common utilities like string conversions
+@@ -281,6 +285,57 @@ std::shared_ptr<AnisetteData> AppleAPI::ResyncAnisetteData(std::string sim)
+ 	return anisetteData;
+ }
+ 
++// GrandSlam's client data (cpd): the client flags and every anisette value, as PlumeImpactor and Sidelight send it in
++// December 2026. AltSign sends only the one-time password, machine ID and device ID. With that smaller dictionary
++// GrandSlam accepted init and answered complete with HTTP 503, after mac-ani.jkcoxson.com changed its anisette data
++// around 18 December 2026.
++plist_t ALTGrandSlamClientData(std::shared_ptr<AnisetteData> anisetteData)
++{
++	// In UTC, like the anisette servers' own X-Apple-I-Client-Time
++	char clientTime[32];
++	time_t seconds = anisetteData->date().tv_sec;
++	struct tm utc;
++	gmtime_r(&seconds, &utc);
++	strftime(clientTime, sizeof clientTime, "%Y-%m-%dT%H:%M:%SZ", &utc);
++
++	std::map<std::string, std::string> values = {
++		{ "bootstrap", "true" },
++		{ "icscrec", "true" },
++		{ "pbe", "false" },
++		{ "prkgen", "true" },
++		{ "svct", "iCloud" },
++		{ "loc", "en_US" },
++		{ "X-Apple-I-Client-Time", clientTime },
++		{ "X-Apple-I-TimeZone", anisetteData->timeZone() },
++		{ "X-Apple-Locale", anisetteData->locale() },
++		{ "X-Apple-I-MD", anisetteData->oneTimePassword() },
++		{ "X-Apple-I-MD-M", anisetteData->machineID() },
++		{ "X-Apple-I-MD-LU", anisetteData->localUserID() },
++		{ "X-Apple-I-MD-RINFO", std::to_string(anisetteData->routingInfo()) },
++		{ "X-Apple-I-SRL-NO", anisetteData->deviceSerialNumber() },
++		{ "X-Mme-Device-Id", anisetteData->deviceUniqueIdentifier() }
++	};
++
++	auto cpd = plist_new_dict();
++	for (auto& pair : values)
++	{
++		plist_dict_set_item(cpd, pair.first.c_str(), plist_new_string(pair.second.c_str()));
++	}
++
++	return cpd;
++}
++
++// HTTP 503 from GrandSlam at init or complete. GrandSlam sometimes answers 503 to a request it accepted moments
++// earlier, partway through the password steps, so Authenticate() starts the whole negotiation again: the proof sent at
++// complete only fits the challenge of the same negotiation's init (isideload, illixion/Apparition 80059f6).
++class GrandSlamUnavailableError : public APIError
++{
++public:
++	GrandSlamUnavailableError() : APIError(APIErrorCode::InvalidResponse)
++	{
++	}
++};
++
+ uint64_t ALTGrandSlamHSC(plist_t statusDictionary)
+ {
+ 	uint64_t hsc = 0;
+@@ -337,11 +392,21 @@ std::optional<std::string> ALTAnisetteResyncData(plist_t response)
+ 	return sim;
+ }
+ 
+-pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> AppleAPI::Authenticate(
+-	std::string appleID,
+-	std::string password,
++pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> AppleAPI::Authenticate(
++	std::string appleID,
++	std::string password,
+ 	std::shared_ptr<AnisetteData> anisetteData,
+ 	std::optional<std::function <pplx::task<std::optional<std::string>>(void)>> verificationHandler)
++{
++	return this->AuthenticateAttempt(appleID, password, anisetteData, verificationHandler, 1);
++}
++
++pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> AppleAPI::AuthenticateAttempt(
++	std::string appleID,
++	std::string password,
++	std::shared_ptr<AnisetteData> anisetteData,
++	std::optional<std::function <pplx::task<std::optional<std::string>>(void)>> verificationHandler,
++	int attempt)
+ {
+ 	if (RNG == nullptr)
+ 	{
+@@ -351,27 +416,6 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 	auto adsidValue = std::make_shared<std::string>("");
+ 	auto sessionValue = std::make_shared<AppleAPISession>();
+ 
+-	time_t time;
+-	struct tm* tm;
+-	char dateString[64];
+-
+-	time = anisetteData->date().tv_sec;
+-	tm = localtime(&time);
+-
+-	strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+-
+-	std::map<std::string, plist_t> clientDictionary = {
+-		{ "bootstrap", plist_new_string("true") },
+-		{ "icscrec", plist_new_string("true") },
+-		{ "pbe", plist_new_string("false") },
+-		{ "prkgen", plist_new_string("true") },
+-		{ "svct", plist_new_string("iCloud") },
+-		{ "loc", plist_new_string("en_US") },
+-		{ "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()) },
+-		{ "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()) },
+-		{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) }
+-	};
+-
+ 	/* Begin CoreCrypto Logic */
+ 	ccsrp_const_gp_t gp = ccsrp_gp_rfc5054_2048();
+ 
+@@ -405,16 +449,10 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 		plist_array_append_item(psPlist, plist_new_string(value.c_str()));
+ 	}	
+ 
+-	auto cpd = plist_new_dict();
+-	for (auto pair : clientDictionary)
+-	{
+-		plist_dict_set_item(cpd, pair.first.c_str(), pair.second);
+-	}
+-
+ 	std::map<std::string, plist_t> parameters = {
+ 		{ "A2k", plist_new_data((const char *)A_bytes, A_size) },
+ 		{ "ps", psPlist },
+-		{ "cpd", cpd },
++		{ "cpd", ALTGrandSlamClientData(anisetteData) },
+ 		{ "u", plist_new_string(appleID.c_str()) },
+ 		{ "o", plist_new_string("init") }
+ 	};
+@@ -423,16 +461,7 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 	// it once and send init again with the same SRP values. Later steps use the resynchronized data (AltSign 5ba595a).
+ 	auto currentAnisetteData = std::make_shared<std::shared_ptr<AnisetteData>>(anisetteData);
+ 	auto makeInitParameters = [=](std::shared_ptr<AnisetteData> anisetteData) {
+-		auto cpd = plist_new_dict();
+-		plist_dict_set_item(cpd, "bootstrap", plist_new_string("true"));
+-		plist_dict_set_item(cpd, "icscrec", plist_new_string("true"));
+-		plist_dict_set_item(cpd, "pbe", plist_new_string("false"));
+-		plist_dict_set_item(cpd, "prkgen", plist_new_string("true"));
+-		plist_dict_set_item(cpd, "svct", plist_new_string("iCloud"));
+-		plist_dict_set_item(cpd, "loc", plist_new_string("en_US"));
+-		plist_dict_set_item(cpd, "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()));
+-		plist_dict_set_item(cpd, "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()));
+-		plist_dict_set_item(cpd, "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()));
++		auto cpd = ALTGrandSlamClientData(anisetteData);
+ 
+ 		auto psPlist = plist_new_array();
+ 		plist_array_append_item(psPlist, plist_new_string("s2k"));
+@@ -536,37 +565,10 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 			throw APIError(APIErrorCode::AuthenticationHandshakeFailed);
+ 		}
+ 
+-		time_t time;
+-		struct tm* tm;
+-		char dateString[64];
+-
+-		time = anisetteData->date().tv_sec;
+-		tm = localtime(&time);
+-
+-		strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+-
+-		std::map<std::string, plist_t> clientDictionary = {
+-		{ "bootstrap", plist_new_string("true") },
+-		{ "icscrec", plist_new_string("true") },
+-		{ "pbe", plist_new_string("false") },
+-		{ "prkgen", plist_new_string("true") },
+-		{ "svct", plist_new_string("iCloud") },
+-		{ "loc", plist_new_string("en_US") },
+-		{ "X-Apple-I-MD", plist_new_string(anisetteData->oneTimePassword().c_str()) },
+-		{ "X-Apple-I-MD-M", plist_new_string(anisetteData->machineID().c_str()) },
+-		{ "X-Mme-Device-Id", plist_new_string(anisetteData->deviceUniqueIdentifier().c_str()) }
+-		};
+-
+-		auto cpd = plist_new_dict();
+-		for (auto pair : clientDictionary)
+-		{
+-			plist_dict_set_item(cpd, pair.first.c_str(), pair.second);
+-		}
+-
+ 		std::map<std::string, plist_t> parameters = {
+ 			{ "c", plist_new_string(c) },
+ 			{ "M1", plist_new_data((const char*)M_bytes, M_size) },
+-			{ "cpd", cpd },
++			{ "cpd", ALTGrandSlamClientData(anisetteData) },
+ 			{ "u", plist_new_string(appleID.c_str()) },
+ 			{ "o", plist_new_string("complete") }
+ 		};
+@@ -794,32 +796,7 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 					// anisette data (AltSign).
+ 					auto tokenAnisetteData = this->RefreshAnisetteData(anisetteData);
+ 
+-					time_t time;
+-					struct tm* tm;
+-					char dateString[64];
+-
+-					time = anisetteData->date().tv_sec;
+-					tm = localtime(&time);
+-
+-					strftime(dateString, sizeof dateString, "%FT%T%z", tm);
+-
+-					std::map<std::string, plist_t> clientDictionary = {
+-					{ "bootstrap", plist_new_string("true") },
+-					{ "icscrec", plist_new_string("true") },
+-					{ "pbe", plist_new_string("false") },
+-					{ "prkgen", plist_new_string("true") },
+-					{ "svct", plist_new_string("iCloud") },
+-					{ "loc", plist_new_string("en_US") },
+-					{ "X-Apple-I-MD", plist_new_string(tokenAnisetteData->oneTimePassword().c_str()) },
+-					{ "X-Apple-I-MD-M", plist_new_string(tokenAnisetteData->machineID().c_str()) },
+-					{ "X-Mme-Device-Id", plist_new_string(tokenAnisetteData->deviceUniqueIdentifier().c_str()) }
+-					};
+-
+-					auto cpd = plist_new_dict();
+-					for (auto pair : clientDictionary)
+-					{
+-						plist_dict_set_item(cpd, pair.first.c_str(), pair.second);
+-					}
++					auto cpd = ALTGrandSlamClientData(tokenAnisetteData);
+ 
+ 					std::map<std::string, plist_t> parameters = {
+ 						{ "u", plist_new_string(adsid) },
+@@ -845,7 +822,30 @@ pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>
+ 				}
+ 			});
+ 
+-	return task;
++	// After HTTP 503 at init or complete, the whole negotiation again with fresh anisette data: three attempts in all,
++	// 7 and then 14 seconds apart (isideload). Other errors, like a wrong password or a refused code, end the sign-in.
++	return task.then([=](pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> previous) -> pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> {
++		try
++		{
++			return pplx::task_from_result(previous.get());
++		}
++		catch (GrandSlamUnavailableError&)
++		{
++			if (attempt >= 3)
++			{
++				odslog("Apple's sign-in servers answered HTTP 503 three times in a row. Try again in a few minutes.");
++				throw APIError(APIErrorCode::InvalidResponse);
++			}
++		}
++
++		auto delay = std::chrono::seconds(7 * attempt);
++		odslog("Signing in again in " << delay.count() << " seconds (attempt " << attempt + 1 << " of 3).");
++		return pplx::create_task([delay]() { std::this_thread::sleep_for(delay); })
++			.then([=]() {
++				return this->AuthenticateAttempt(appleID, password, this->RefreshAnisetteData(anisetteData),
++					verificationHandler, attempt + 1);
++			});
++	});
+ }
+ 
+ pplx::task<std::string> AppleAPI::FetchAuthToken(std::map<std::string, plist_t> requestParameters, std::vector<unsigned char> sk, std::shared_ptr<AnisetteData> anisetteData)
+@@ -1143,6 +1143,22 @@ pplx::task<std::shared_ptr<Account>> AppleAPI::FetchAccount(std::shared_ptr<Appl
+ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, plist_t> requestParameters,
+ 	std::shared_ptr<AnisetteData> anisetteData)
+ {
++	// "init", "complete" or "apptokens"
++	std::string operation;
++	auto operationNode = requestParameters.count("o") ? requestParameters["o"] : nullptr;
++	if (operationNode != nullptr && plist_get_node_type(operationNode) == PLIST_STRING)
++	{
++		char* value = nullptr;
++		plist_get_string_val(operationNode, &value);
++		if (value != nullptr)
++		{
++			operation = value;
++			free(value);
++		}
++	}
++
++	auto statusCode = std::make_shared<int>(0);
++
+ 	auto header = plist_new_dict();
+ 	plist_dict_set_item(header, "Version", plist_new_string("1.0.1"));
+ 
+@@ -1167,15 +1183,14 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 	uint32_t length = 0;
+ 	plist_to_xml(plist, &plistXML, &length);
+ 
+-	// Same headers as AltSign (December 2026): GrandSlam answers HTTP 503 to requests whose User-Agent and
+-	// X-MMe-Client-Info don't match the client that generated the anisette data. No Connection header: cpprestsdk
+-	// always adds "Connection: Keep-Alive", and every GSA request has its own connection anyway (see gsaClient()).
++	// The headers PlumeImpactor and Sidelight sign in with in December 2026, with the same Mac and anisette server:
++	// unlike AltSign's since October, no X-Xcode-Version or X-Apple-App-Info, which present the request as Xcode's.
++	// The User-Agent and X-MMe-Client-Info must match the client the anisette data was set up as. No Connection header:
++	// cpprestsdk always adds "Connection: Keep-Alive", and every GSA request has its own connection anyway (gsaClient()).
+ 	std::map<utility::string_t, utility::string_t> headers = {
+ 		{L"Content-Type", L"text/x-xml-plist"},
+ 		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription())},
+-		{L"Accept", L"text/x-xml-plist"},
+-		{L"X-Xcode-Version", L"27.0 (27A5218g)"},
+-		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
++		{L"Accept", L"*/*"},
+ 		{L"User-Agent", WideStringFromString(this->authenticationUserAgent())}
+ 	};
+ 
+@@ -1203,6 +1218,7 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 		.then([=](http_response response)
+ 			{
+ 				odslog("Received auth response status code: " << response.status_code());
++				*statusCode = response.status_code();
+ 
+ 				if (response.status_code() >= 500)
+ 				{
+@@ -1212,6 +1228,17 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 			})
+ 				.then([=](std::vector<unsigned char> compressedData)
+ 					{
++						if (*statusCode == 503 && (operation == "init" || operation == "complete"))
++						{
++							// Apple's edge turns requests away with a short web page of its own
++							std::string start(compressedData.begin(), compressedData.begin() + (compressedData.size() < 256 ? compressedData.size() : 256));
++							std::transform(start.begin(), start.end(), start.begin(), [](unsigned char c) { return std::tolower(c); });
++							bool isWebPage = start.find("<html") != std::string::npos || start.find("<!doctype") != std::string::npos;
++							odslog("GrandSlam answered " << operation << " with HTTP 503 (" << (isWebPage ? "a web page" : "an answer") << " of "
++								<< compressedData.size() << " bytes).");
++							throw GrandSlamUnavailableError();
++						}
++
+ 						std::vector<uint8_t> decompressedData = compressedData;
+ 
+ 						std::string decompressedXML = std::string(decompressedData.begin(), decompressedData.end());
+diff --git a/AltSign/AppleAPI.hpp b/AltSign/AppleAPI.hpp
+index 88f3172..d60364f 100755
+--- a/AltSign/AppleAPI.hpp
++++ b/AltSign/AppleAPI.hpp
+@@ -93,6 +93,14 @@ private:
+ 	std::shared_ptr<AnisetteData> RefreshAnisetteData(std::shared_ptr<AnisetteData> anisetteData);
+ 	std::function<std::shared_ptr<AnisetteData>(std::string sim)> _anisetteDataResyncHandler;
+ 	std::shared_ptr<AnisetteData> ResyncAnisetteData(std::string sim);
++
++	// One sign-in; after HTTP 503 at init or complete, the next attempt (AppleAPI+Authentication.cpp)
++	pplx::task<std::pair<std::shared_ptr<Account>, std::shared_ptr<AppleAPISession>>> AuthenticateAttempt(
++		std::string appleID,
++		std::string password,
++		std::shared_ptr<AnisetteData> anisetteData,
++		std::optional<std::function <pplx::task<std::optional<std::string>>(void)>> verificationHandler,
++		int attempt);
+     
+     web::http::client::http_client _servicesClient;
+     web::http::client::http_client servicesClient();

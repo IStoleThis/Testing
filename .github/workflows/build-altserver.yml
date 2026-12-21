@@ -59,6 +59,9 @@ jobs:
           # Remote AltServer pairing through the pairing helper (patch 0006)
           grep -q "ALTSERVER_PAIRING_HELPER" AltServer-${{ matrix.arch }}
           grep -q "PairingFileResponse" AltServer-${{ matrix.arch }}
+          # Sign-in like PlumeImpactor and Sidelight, again after HTTP 503 (patch 0007)
+          grep -q "Signing in again in " AltServer-${{ matrix.arch }}
+          grep -q "answered HTTP 503 three times in a row" AltServer-${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v4
         with:

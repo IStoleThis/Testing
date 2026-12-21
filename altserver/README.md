@@ -37,6 +37,14 @@ provisioning and signing in, and leaves other server profiles unchanged. The pai
 `ALTSERVER_ANISETTE_CLIENT_INFO` and `ALTSERVER_ANISETTE_USER_AGENT`; set them together so the two headers remain
 consistent.
 
+With that Mac, Apple accepted the first password step (SRP init, `Received auth response status code: 200`) and
+answered the second (SRP complete) with HTTP 503. PlumeImpactor and Sidelight, which sign in through the same server
+as the same Mac, send their sign-in requests without AltSign's `X-Xcode-Version` and `X-Apple-App-Info` headers and with
+every anisette value in the client dictionary (`cpd`), so AltServer now does the same (patch 0007). Apple also sometimes
+answers 503 partway through sign-in to a request it accepts moments later, so after a 503 at either password step
+AltServer signs in again from the start with fresh anisette data, three attempts in all, 7 and then 14 seconds apart
+(`Signing in again in 7 seconds (attempt 2 of 3).`).
+
 ## What changes
 
 On top of AltServer-Linux `78764512` (`versions.env` pins every source):
@@ -59,6 +67,10 @@ On top of AltServer-Linux `78764512` (`versions.env` pins every source):
   which AltServer 1.5.0 answered with "AltServer does not support this request." AltServer now runs the helper named by
   `ALTSERVER_PAIRING_HELPER` (`pairing/` in this repository) with the device's UDID and "AltServer on <host name>",
   and answers with a `PairingFileResponse` holding the remote pairing file it prints, or with the helper's message.
+- `patches/upstream/0007-…`: sign-in requests as PlumeImpactor and Sidelight send them in December 2026 (headers
+  `Content-Type`, `Accept: */*`, `User-Agent` and `X-MMe-Client-Info` only, and every anisette value in `cpd`), and the
+  whole sign-in again after HTTP 503 at either password step (see above). The log says what Apple answered, for
+  example `GrandSlam answered complete with HTTP 503 (a web page of 190 bytes).`
 - `patches/altserver-linux/0002-…`: AltServer-Linux reads that User-Agent from an optional `User-Agent` field of the
   anisette server's JSON and fetches fresh anisette data between sign-in steps.
 - `patches/altserver-linux/0003-…`: AltServer-Linux passes Apple's resync value to the anisette server as `?sim=`.
