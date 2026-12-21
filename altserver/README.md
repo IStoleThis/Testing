@@ -24,11 +24,16 @@ anisette-server, which `main.py` used to run) in October 2026: sign-in requests 
 gets anisette data from an anisette v3 server that runs on a Mac and passes it to AltServer, with the matching
 User-Agent, through a small local server (see "ANISETTE" in `main.py`).
 
-Some public anisette servers still return the legacy pair `Mac OS X;10.12.6;16G29` and
-`CFNetwork/811.5.4`. When that exact pair is received, `main.py` substitutes a tested modern
-macOS client-info / User-Agent pair before provisioning and sign-in. It leaves other server profiles
-unchanged. To provide a different pair, set both `ALTSERVER_ANISETTE_CLIENT_INFO` and
-`ALTSERVER_ANISETTE_USER_AGENT`; set them together so the two headers remain consistent.
+Apple also refuses some of the Macs that public anisette servers report (measured in December 2026 by
+[Sidelight](https://github.com/second-light/Sidelight/blob/main/docs/sign-in.md)): a system written `macOS`, of any
+version, gets HTTP 503 at the first password step since 20 November 2026, and Mac OS X older than 11 (the
+`Mac OS X;10.12.6;16G29` most servers report) gets HTTP 403 at the two-factor code steps. Around 18 December 2026
+mac-ani.jkcoxson.com started reporting `<Mac15,7> <macOS;27.0;26A5378j>`, so every sign-in through it got the 503
+(`Received auth response status code: 503`). For such a Mac, `main.py` sends a current Mac written `Mac OS X` and its
+matching User-Agent instead (`ANISETTE_MODERN_CLIENT_INFO` and `ANISETTE_MODERN_USER_AGENT`), when provisioning and
+signing in, and leaves other server profiles unchanged. To provide a different pair, set both
+`ALTSERVER_ANISETTE_CLIENT_INFO` and `ALTSERVER_ANISETTE_USER_AGENT`; set them together so the two headers remain
+consistent.
 
 ## What changes
 
