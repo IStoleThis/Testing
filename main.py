@@ -96,11 +96,14 @@ ANISETTE_HOST = "127.0.0.1"
 # anisette data, so one server that is down must not use all of it.
 ANISETTE_TIMEOUT = (8, 20)
 # The Mac (client info) and matching User-Agent sent to Apple in place of one it refuses (see
-# AnisetteV3.isRefusedMac), for provisioning and sign-in alike. A matched pair from the November 2026 iloader sign-in
-# report (nab138/iloader#1203); Apple accepts current Macs written "Mac OS X". Servers reporting a Mac it accepts are
-# left as they are.
-ANISETTE_MODERN_CLIENT_INFO = "<MacBookAir10,1> <Mac OS X;27.3;26C5035r> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-ANISETTE_MODERN_USER_AGENT = "akd/1.0 CFNetwork/3896.300.31 Darwin/27.3.0"
+# AnisetteV3.isRefusedMac), for provisioning and sign-in alike. Apple accepts a current Mac written "Mac OS X": this
+# pair (macOS 27.2.1, a release build) is the one Sidelight measured SRP init accepting in December 2026
+# (docs/sign-in.md), that iloader uses (nab138/iloader@f4a605d), and that PlumeImpactor's fix for mac-ani's macOS
+# identity logged in with on 20 December 2026 (bitxeno/PlumeImpactor#7, bitxeno/atvloadly#340). The pair used before,
+# "<MacBookAir10,1> <Mac OS X;27.3;26C5035r>" (a 27.3 beta build), still got HTTP 503 with mac-ani's anisette data on
+# 21 December. Servers reporting a Mac Apple accepts are left as they are.
+ANISETTE_MODERN_CLIENT_INFO = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+ANISETTE_MODERN_USER_AGENT = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
 # gsa.apple.com's certificate is issued under Apple Root CA, which the usual CA bundles don't include. Requests to
 # Apple's provisioning service are verified against the usual bundle plus this certificate
 # (SHA-256 B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24).

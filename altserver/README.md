@@ -30,8 +30,10 @@ version, gets HTTP 503 at the first password step since 20 November 2026, and Ma
 `Mac OS X;10.12.6;16G29` most servers report) gets HTTP 403 at the two-factor code steps. Around 18 December 2026
 mac-ani.jkcoxson.com started reporting `<Mac15,7> <macOS;27.0;26A5378j>`, so every sign-in through it got the 503
 (`Received auth response status code: 503`). For such a Mac, `main.py` sends a current Mac written `Mac OS X` and its
-matching User-Agent instead (`ANISETTE_MODERN_CLIENT_INFO` and `ANISETTE_MODERN_USER_AGENT`), when provisioning and
-signing in, and leaves other server profiles unchanged. To provide a different pair, set both
+matching User-Agent instead (`ANISETTE_MODERN_CLIENT_INFO` and `ANISETTE_MODERN_USER_AGENT`: `<MacBookPro17,1> <Mac OS X;27.2.1;26B131>`
+with `akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0`, the pair Sidelight, iloader and PlumeImpactor use), when
+provisioning and signing in, and leaves other server profiles unchanged. The pair used before,
+`<MacBookAir10,1> <Mac OS X;27.3;26C5035r>` (a 27.3 beta build), still got HTTP 503 through mac-ani.jkcoxson.com. To provide a different pair, set both
 `ALTSERVER_ANISETTE_CLIENT_INFO` and `ALTSERVER_ANISETTE_USER_AGENT`; set them together so the two headers remain
 consistent.
 
