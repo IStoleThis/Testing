@@ -508,3 +508,55 @@ identity. The Linux AltServer patch already contains an Xcode identity, but
 the iPhone AltStore 2.3.4 sign-in path has not yet been proven to use that
 server path or to carry the appropriate AltStore identity. No new auth patch
 or successful end-to-end sign-in is claimed yet.
+
+### AltStore iPhone client source comparison — 27 December 2026
+
+The AltStore source tree was inspected to resolve whether the iPhone Settings
+sign-in uses Linux AltServer. Its `AuthenticationOperation.signIn()` obtains
+anisette data with `FetchAnisetteDataOperation` and then calls
+`ALTAppleAPI.shared.authenticate(appleID:password:anisetteData:...)`
+directly. The authentication UI passes the Apple ID and password into that
+operation. This is a client-side AltSign call; it is not a request routed
+through the Linux AltServer's GrandSlam implementation.
+
+The AltStore repository tracks AltSign as a Git submodule. The inspected
+AltStore tree points to AltSign commit
+`4746156408ca633bbfce4c267949053ca45886fe`. In that exact source revision,
+`AltSign/Sources/ALTAppleAPI+Authentication.swift`:
+
+- Builds the GrandSlam client dictionary without a `capp` field.
+- Sends GrandSlam `init` and `complete` through
+  `sendAuthenticationRequest` with `Content-Type`,
+  `X-MMe-Client-Info`, `Accept`, and `User-Agent`, but no
+  `X-Apple-Client-App-Name` or
+  `X-Apple-I-Client-Bundle-Id`.
+- Uses the Xcode auth app identifier (`com.apple.gs.xcode.auth`) later
+  for app-token acquisition, and Xcode-related headers for two-factor
+  requests, but that does not supply the missing app identity on the initial
+  GrandSlam init/complete requests.
+
+This matches the exact gap described in
+[AltSign PR #68](https://github.com/rileytestut/AltSign/pull/68): add
+`capp=Xcode` to the client dictionary, add
+`X-Apple-Client-App-Name: Xcode` and
+`X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode` to the GrandSlam
+authentication request headers, and add the client-name header to the
+two-factor request. PR #68 was still open and unmerged when inspected.
+Its discussion reports that this change passes the `-20970` gate, but
+then encounters `-29004` with rejected anisette identities; full sign-in
+was not demonstrated.
+
+**Diagnosis:** the iPhone AltStore authentication code contains the missing
+client-identification fields at the source revision inspected. The server-side
+patch 0008 cannot change this client-side call. The direct code-level fix
+belongs in AltSign (and then in the AltSign revision bundled by AltStore),
+not in Bonjour, netmuxd, or another Linux AltServer patch. The existing
+Linux patch remains relevant for sign-ins that actually traverse the Linux
+AltServer, but it is not a fix for the iPhone app's own Settings sign-in.
+
+**Implementation decision:** do not add another server-only patch and do not
+modify the AltStore submodule in this repository. The next useful code change
+is to track the upstream AltSign PR #68 or prepare an equivalent patch against
+the AltSign source, then validate that it builds and passes Apple's first
+GrandSlam check. If Apple then returns `-29004`, investigate anisette
+identity provisioning and retry behavior as a separate second-stage issue.
