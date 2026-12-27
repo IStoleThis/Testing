@@ -12,20 +12,22 @@ nonzero DNSServiceRegister result and then waited forever, leaving a
 misleading live Python process even though no service was registered.
 
 ---
- libraries/dnssd_loader/dnssd_loader.cpp | 3 ++-
- 1 file changed, 2 insertions(+), 1 deletion(-)
+ libraries/dnssd_loader/dnssd_loader.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
 
 diff --git a/libraries/dnssd_loader/dnssd_loader.cpp b/libraries/dnssd_loader/dnssd_loader.cpp
-index 0000000..0000000 100644
 --- a/libraries/dnssd_loader/dnssd_loader.cpp
 +++ b/libraries/dnssd_loader/dnssd_loader.cpp
 @@ -24,7 +24,7 @@ DNSServiceErrorType DNSSD_API DNSServiceRegister
-         // python3 -c 'from ctypes import *; sdRef = c_int(); CDLL('libdns_sd.so').DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, txtLen, txtRecord, None, None)'
+-        // python3 -c 'from ctypes import *; sdRef = c_int(); CDLL('libdns_sd.so').DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, txtLen, txtRecord, None, None)'
++        // python3 -c 'from ctypes import *; sdRef = c_void_p(); CDLL('libdns_sd.so').DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, txtLen, txtRecord, None, None)'
          std::string pyCommand = "from ctypes import *; dll = CDLL('libdns_sd.so'); ";
  
 -        pyCommand += "sdRef = c_int(); ";
 +        pyCommand += "sdRef = c_void_p(); ";
-@@ -46,6 +46,7 @@ DNSServiceErrorType DNSSD_API DNSServiceRegister
+ #define INT_ARG(argname) (std::string("") + #argname " = " + std::to_string(argname) + "; ")
+ #define STR_ARG(argname) (argname ? std::string(#argname " = br'") + argname + "'; " : std::string(#argname " = None; "))
+@@ -45,5 +45,6 @@ DNSServiceErrorType DNSSD_API DNSServiceRegister
          pyCommand += "txtRecord = b'" + txtRecordHex + "'; ";
          pyCommand += "ret = dll.DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, port, txtLen, txtRecord, None, None); ";
          pyCommand += "print('DNSServiceRegister result: %d' % ret); ";
