@@ -188,3 +188,25 @@ Do not kill processes or change listener configuration until the user confirms
 which instance is the one they are actively using. Continue to keep credentials,
 Anisette data, verification codes, device identifiers, and raw request/response
 bodies out of shared logs.
+
+
+### Duplicate AltServer cleanup — 27 December 2026
+
+The user sent `SIGTERM` to the three background AltServer processes
+(PIDs 26657, 26825 and 27159). A follow-up process check confirmed that only
+PID 27207 remains:
+
+```text
+27207 26946 pts/0 ... /home/tinkerpad/Downloads/AltServer-x86_64
+```
+
+PID 27207 is attached to the user's active terminal (`pts/0`), so it was
+preserved. This confirms that only one `AltServer-x86_64` process remains.
+It does **not** yet confirm that the companion Python processes seen in the
+earlier socket listing have exited, nor that their listeners have closed.
+Check remaining Python processes and listening sockets before treating the
+environment as fully clean.
+
+**Next step:** inspect remaining relevant Python processes and TCP listeners.
+Do not terminate an unfamiliar Python process until its command line and parent
+relationship are identified.
