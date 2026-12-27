@@ -19,16 +19,20 @@ git fetch -q --depth 1 https://github.com/NyaMisty/AltServer-Linux "$ALTSERVER_L
 git -c advice.detachedHead=false checkout -q FETCH_HEAD
 git submodule update --init --recursive --jobs 4
 
-# ldid from AltServer-Windows 1.7.4, byte for byte
+# Keep the AltServer-Windows source revision pinned by AltServer-Linux (1.5.0).
+# Import only the ldid implementation from AltServer-Windows 1.7.4; the patch series
+# below is authored against the pinned 1.5.0 source tree.
 cd upstream_repo
 git fetch -q --depth 1 https://github.com/rileytestut/AltServer-Windows "$ALTSERVER_WINDOWS_COMMIT"
 git show FETCH_HEAD:ldid/ldid.cpp > ldid/ldid.cpp
 git show FETCH_HEAD:ldid/ldid.hpp > ldid/ldid.hpp
+
 echo "$LDID_CPP_SHA256  ldid/ldid.cpp" | sha256sum -c --quiet
 echo "$LDID_HPP_SHA256  ldid/ldid.hpp" | sha256sum -c --quiet
 
 for patch in "$here"/patches/upstream/*.patch; do
-    git apply --whitespace=nowarn "$patch"
+    echo "Applying upstream patch: $(basename "$patch")"
+    git apply --ignore-whitespace --whitespace=nowarn "$patch"
 done
 cd ..
 

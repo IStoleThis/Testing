@@ -1,0 +1,29 @@
+Subject: [PATCH] Identify the Xcode client in Apple GrandSlam requests
+
+Add the Xcode client identity to the GrandSlam client data and HTTP headers.
+Patch 0007 centralizes cpd construction in ALTGrandSlamClientData(), so the
+client application value is added there once.
+
+Based on rileytestut/AltSign#68 and adapted to the source after patch 0007.
+---
+diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
+--- a/AltSign/AppleAPI+Authentication.cpp
++++ b/AltSign/AppleAPI+Authentication.cpp
+@@ -301,7 +301,8 @@ plist_t ALTGrandSlamClientData(std::shared_ptr<AnisetteData> anisetteData)
+ 	std::map<std::string, std::string> values = {
+ 		{ "bootstrap", "true" },
++		{ "capp", "Xcode" },
+ 		{ "icscrec", "true" },
+ 		{ "pbe", "false" },
+ 		{ "prkgen", "true" },
+ 		{ "svct", "iCloud" },
+ 		{ "loc", "en_US" },
+@@ -1186,6 +1187,8 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+ 	std::map<utility::string_t, utility::string_t> headers = {
+ 		{L"Content-Type", L"text/x-xml-plist"},
+ 		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription())},
++		{L"X-Apple-Client-App-Name", L"Xcode"},
++		{L"X-Apple-I-Client-Bundle-Id", L"com.apple.dt.Xcode"},
+ 		{L"Accept", L"*/*"},
+ 		{L"User-Agent", WideStringFromString(this->authenticationUserAgent())}
+ 	};

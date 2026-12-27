@@ -4,9 +4,17 @@ name: Build patched AltServer
 # launch on iOS 26.4+) and publishes the binaries as a release that main.py downloads.
 
 on:
-  push:
+  pull_request:
+    branches: ["rewrite"]
     paths:
       - "altserver/**"
+      - "main.py"
+      - ".github/workflows/build-altserver.yml"
+  push:
+    branches: ["rewrite"]
+    paths:
+      - "altserver/**"
+      - "main.py"
       - ".github/workflows/build-altserver.yml"
   workflow_dispatch:
 
@@ -62,6 +70,10 @@ jobs:
           # Sign-in like PlumeImpactor and Sidelight, again after HTTP 503 (patch 0007)
           grep -q "Signing in again in " AltServer-${{ matrix.arch }}
           grep -q "answered HTTP 503 three times in a row" AltServer-${{ matrix.arch }}
+          # Identify Xcode in Apple GrandSlam requests (patch 0008)
+          grep -q "X-Apple-Client-App-Name" AltServer-${{ matrix.arch }}
+          grep -q "com.apple.dt.Xcode" AltServer-${{ matrix.arch }}
+          grep -q "capp" AltServer-${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -70,7 +82,7 @@ jobs:
 
   release:
     needs: build
-    if: ${{ !cancelled() }}
+    if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/rewrite' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
