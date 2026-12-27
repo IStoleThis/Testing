@@ -304,3 +304,67 @@ The output of this check has not yet been collected. Do not infer that
 Bonjour discovery is fixed merely because netmuxd exited; the service must
 actually appear in the Avahi browse result. Do not restart or terminate
 processes until this snapshot is reviewed.
+
+
+### Active netmuxd device connections and missing Bonjour advertisement — 27 December 2026
+
+The latest read-only process/socket snapshot found that netmuxd had restarted
+under a new PID; the earlier PID 26074 was gone, but netmuxd is not currently
+stopped:
+
+- Current process: PID 28335, parent PID 1121 (the user systemd manager),
+  running `/home/tinkerpad/resource/netmuxd --disable-usb --socket-path /var/run/netmuxd`.
+- Its parent/process tree confirms it is a user-session child, not a discovered
+  `netmuxd.service` unit. The earlier `systemctl --user status netmuxd`
+  result still reported that no such unit exists.
+- Two established TCP connections are owned by netmuxd PID 28335:
+  host `192.168.0.215:38154` to device `192.168.0.123:62078`, and host
+  `192.168.0.215:42220` to device `192.168.0.123:50024`.
+  These show that netmuxd currently has active connections to the iPhone-side
+  address. Do not stop or signal netmuxd as a casual mDNS test; doing so may
+  interrupt active device transport.
+
+The same socket snapshot shows both netmuxd PID 28335 and avahi-daemon PID 597
+with UDP sockets on port 5353 (IPv4 and IPv6). This is consistent with the
+previously observed duplicate-mDNS-stack warnings and makes mDNS interference
+a plausible hypothesis, but does not prove which process is preventing
+discovery. Avahi is active, yet `avahi-browse -rt _altserver._tcp` returned
+no service.
+
+AltServer PID 27207 and its Python DNS-SD helper PID 27250 are still running
+from the user's terminal. The helper's displayed command constructs the
+registration call with `sdRef = c_int()`, then calls
+`DNSServiceRegister(...)` for `_altserver._tcp`, advertising port
+`13278` and TXT data `serverID=1234567`, before waiting indefinitely.
+Its stdout and stderr both point to `/dev/pts/0`; the registration return
+value may be visible in that terminal, but was not included in the captured
+output. The helper's use of `ctypes.c_int()` for a DNS-SD service reference
+is suspicious on 64-bit Linux because the DNS-SD API uses an opaque,
+pointer-sized `DNSServiceRef`; this is a candidate implementation defect,
+not yet a confirmed cause. A safe correction should use pointer-sized storage
+(e.g. `ctypes.c_void_p`) and check the return code before relying on the
+registration.
+
+The current listener snapshot shows the AltServer/helper TCP listener at
+`0.0.0.0:56883`, whereas the helper command advertises DNS-SD port
+`13278`. This discrepancy needs source-level verification before changing
+either port; the snapshot alone does not establish whether 13278 is intentional
+or whether the advertised service is stale/misconfigured.
+
+**Current interpretation:** there are at least two independent discovery
+questions: whether the helper's DNS-SD registration succeeds, and whether
+mDNS packets are reliably handled while netmuxd and Avahi both bind UDP 5353.
+The empty Avahi browse result confirms that the service is not currently
+visible to this local browse, but does not by itself distinguish a failed
+registration, multicast interference, or an incorrect advertised service
+record.
+
+**Next steps:** preserve the working netmuxd/iPhone connections. First inspect
+the helper's registration return value from its existing terminal and verify
+the DNS-SD helper source/port selection in the repository. Then design a
+controlled, reversible mDNS test that does not terminate netmuxd while it is
+carrying the two observed device connections. Do not change the advertised
+port, stop netmuxd, restart Avahi, or alter authentication patches until the
+registration code and intended port are confirmed. Keep credentials,
+Anisette data, verification codes, device identifiers, and raw authentication
+payloads out of shared logs.
