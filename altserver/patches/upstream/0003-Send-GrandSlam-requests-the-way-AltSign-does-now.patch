@@ -100,21 +100,6 @@ index 1331e31..668f3be 100755
  					};
  
  					auto cpd = plist_new_dict();
-@@ -766,11 +748,12 @@ pplx::task<bool> AppleAPI::RequestTwoFactorCode(
- 
- 	std::map<utility::string_t, utility::string_t> headers = {
- 		{L"Content-Type", L"text/x-xml-plist"},
--		{L"User-Agent", L"Xcode"},
-+		{L"User-Agent", L"akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0"},
- 		{L"Accept", L"text/x-xml-plist"},
- 		{L"Accept-Language", L"en-us"},
- 		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
--		{L"X-Xcode-Version", L"11.2 (11B41)"},
-+		{L"X-Xcode-Version", L"27.0 (27A5218g)"},
-+		{L"Connection", L"close"},
- 
- 		{L"X-Apple-Identity-Token", encodedIdentityToken},
- 		{L"X-Apple-I-MD-M", WideStringFromString(anisetteData->machineID()) },
 @@ -960,11 +943,16 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
  	uint32_t length = 0;
  	plist_to_xml(plist, &plistXML, &length);
