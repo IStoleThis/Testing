@@ -1,15 +1,17 @@
 Subject: [PATCH] Use the ldid from AltServer 1.7.4 in Signer
 
-AltServer-Windows 1.7.4 changed the ldid API to use ldid::Progress and requires
-the bundle path to end with a separator. The configured AltServer-Windows
-revision already contains the Progress API, so the Linux port only needs to
-use "/" rather than the Windows "\" path separator.
+AltServer-Windows 1.7.4 already provides the ldid::Progress API. The Linux
+port needs the bundle path separator changed from Windows to POSIX.
 
 Applies to upstream_repo at ALTSERVER_WINDOWS_COMMIT.
 ---
 diff --git a/AltSign/Signer.cpp b/AltSign/Signer.cpp
 --- a/AltSign/Signer.cpp
 +++ b/AltSign/Signer.cpp
-@@ -277 +277 @@ void Signer::SignApp(std::string path, std::vector<std::shared_ptr<ProvisioningProfile>> profiles)
+@@ -274,7 +274,7 @@
+         // Sign application
 -        ldid::DiskFolder appBundle(app.path() + "\\");
 +        ldid::DiskFolder appBundle(app.path() + "/");
+         std::string key = CertificatesContent(this->certificate());
+
+         struct ALTProgress : ldid::Progress
