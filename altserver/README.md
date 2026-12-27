@@ -554,9 +554,42 @@ not in Bonjour, netmuxd, or another Linux AltServer patch. The existing
 Linux patch remains relevant for sign-ins that actually traverse the Linux
 AltServer, but it is not a fix for the iPhone app's own Settings sign-in.
 
-**Implementation decision:** do not add another server-only patch and do not
-modify the AltStore submodule in this repository. The next useful code change
-is to track the upstream AltSign PR #68 or prepare an equivalent patch against
-the AltSign source, then validate that it builds and passes Apple's first
-GrandSlam check. If Apple then returns `-29004`, investigate anisette
-identity provisioning and retry behavior as a separate second-stage issue.
+**Implementation decision:** do not add another server-only patch.
+The repository's dedicated patched-AltStore workflow now applies the four
+client-identity additions against a pinned AltSign source and builds a separate
+AltStore IPA. See "Building AltStore with the GrandSlam client-identity fix"
+below. A successful build still needs an on-device test; if Apple then returns
+`-29004`, investigate anisette identity provisioning as a separate
+second-stage issue.
+
+### Building AltStore with the GrandSlam client-identity fix
+
+The repository already contains a dedicated macOS GitHub Actions workflow at
+`.github/workflows/build-altstore.yml`. It checks out the pinned AltStore
+Classic source and its pinned AltSign dependency, applies the four-line
+client-identity change from [AltSign PR #68](https://github.com/rileytestut/AltSign/pull/68),
+and builds an unsigned iOS app which AltServer can sign during installation.
+This is separate from the Linux AltServer build: changing the Linux binary
+alone cannot change the AltSign copy embedded in the iPhone app.
+
+The workflow now also runs for pull requests targeting `rewrite` when this
+workflow or this README changes. Before compiling, it checks that the pinned
+AltSign source contains exactly:
+- one `capp = Xcode` entry in the GrandSlam client dictionary;
+- two `X-Apple-Client-App-Name: Xcode` header entries;
+- one `X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode` header entry.
+
+It runs `git diff --check` before showing the patch. The build step compares
+the built app's Core Data model with the current official AltStore app and
+stops if they differ, checks that the client-name header made it into the
+built app, signs the app bundle for packaging, and uploads
+`AltStore-patched.ipa` as a workflow artifact. The artifact is installed
+from the Linux AltServer script using its `f` (install IPA) option.
+
+**Important verification limit:** this workflow validates compilation,
+packaging, and presence of the patch; it cannot prove Apple will accept the
+anisette identity. Upstream AltSign PR #68 has a report that the new identity
+passes Apple's `-20970` rejection but then receives `-29004` during
+anisette screening. Do not interpret a successful build as a successful
+Apple sign-in. If `-29004` appears, stop and diagnose the anisette identity
+before repeatedly retrying.

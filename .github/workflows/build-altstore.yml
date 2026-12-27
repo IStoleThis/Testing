@@ -6,8 +6,13 @@ name: Build patched AltStore
 
 on:
   workflow_dispatch:
-  push:
+  pull_request:
     branches: [rewrite]
+    paths:
+      - .github/workflows/build-altstore.yml
+      - altserver/README.md
+  push:
+    branches: [rewrite, fix/altstore-grandslam-identity]
     paths: [.github/workflows/build-altstore.yml]
 
 permissions:
@@ -19,7 +24,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - name: Fetch AltStore and AltSign
@@ -51,6 +56,20 @@ jobs:
           add_after('"X-Apple-Client-App-Name": "Xcode",', ['"X-Apple-I-Client-Bundle-Id": "com.apple.dt.Xcode",'], 2, limit=1)
           path.write_text(source)
           EOF
+          git -C AltStore/Dependencies/AltSign diff --check
+          python3 - <<'EOF'
+          from pathlib import Path
+          source = Path("AltStore/Dependencies/AltSign/AltSign/Sources/ALTAppleAPI+Authentication.swift").read_text()
+          required = {
+              '"capp": "Xcode"': 1,
+              '"X-Apple-Client-App-Name": "Xcode"': 2,
+              '"X-Apple-I-Client-Bundle-Id": "com.apple.dt.Xcode"': 1,
+          }
+          for value, count in required.items():
+              actual = source.count(value)
+              assert actual == count, f"{value}: expected {count}, found {actual}"
+          print("GrandSlam identity patch verified against the pinned AltSign source.")
+          EOF
           git -C AltStore/Dependencies/AltSign diff
 
       - name: Get the current official AltStore
@@ -80,6 +99,7 @@ jobs:
 
           xcodebuild -workspace AltStore.xcworkspace -scheme AltStore -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' -derivedDataPath ../dd \
+            OTHER_CFLAGS="-Wno-error=implicit-int-conversion-on-negation" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             IPHONEOS_DEPLOYMENT_TARGET=17.4 build > ../build.log 2>&1 \
             || { grep -E "error:" ../build.log | sort -u | head -30; exit 1; }
