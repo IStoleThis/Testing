@@ -44,6 +44,29 @@ if count != 1:
         f"Expected exactly one Windows app-bundle path in {source}, found {count}"
     )
 source.write_text(text.replace(old, new))
+
+# AltServer 1.7.4 moved the two-factor headers into MakeTwoFactorCodeRequest,
+# so update that function directly rather than applying the older 1.5.0 hunk.
+auth = Path("AltSign/AppleAPI+Authentication.cpp")
+auth_text = auth.read_text()
+start = auth_text.find("web::http::http_request AppleAPI::MakeTwoFactorCodeRequest(")
+end = auth_text.find("return request;", start)
+if start < 0 or end < 0:
+    raise SystemExit("Could not locate MakeTwoFactorCodeRequest in AppleAPI+Authentication.cpp")
+end += len("return request;")
+block = auth_text[start:end]
+changes = {
+    '{L"Accept", L"application/x-buddyml"},': '{L"Accept", L"text/x-xml-plist"},',
+    '{L"User-Agent", L"Xcode"},': '{L"User-Agent", L"akd/1.0 CFNetwork/808.1.4 Darwin/16.7.0"},',
+    '{L"X-Xcode-Version", L"11.2 (11B41)"},': '{L"X-Xcode-Version", L"27.0 (27A5218g)"},',
+}
+for old_header, new_header in changes.items():
+    if block.count(old_header) != 1:
+        raise SystemExit(f"Expected one {old_header!r} in MakeTwoFactorCodeRequest")
+    block = block.replace(old_header, new_header)
+anchor = '{L"X-Xcode-Version", L"27.0 (27A5218g)"},'
+block = block.replace(anchor, anchor + '\\n\\t\\t{L"Connection", L"close"},')
+auth.write_text(auth_text[:start] + block + auth_text[end:])
 PY
 echo "$LDID_CPP_SHA256  ldid/ldid.cpp" | sha256sum -c --quiet
 echo "$LDID_HPP_SHA256  ldid/ldid.hpp" | sha256sum -c --quiet
