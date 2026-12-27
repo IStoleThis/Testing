@@ -10,22 +10,18 @@ Applies after 0007 to upstream_repo (AltServer-Windows 1.5.0).
 diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
 --- a/AltSign/AppleAPI+Authentication.cpp
 +++ b/AltSign/AppleAPI+Authentication.cpp
-@@
- 	std::map<std::string, std::string> values = {
+@@ -300,2 +300,3 @@
  		{ "bootstrap", "true" },
 +		{ "capp", "Xcode" },
  		{ "icscrec", "true" },
-@@
- 	std::map<utility::string_t, utility::string_t> headers = {
- 		{L"Content-Type", L"text/x-xml-plist"},
- 		{L"User-Agent", L"Xcode"},
- 		{L"Accept", L"text/x-xml-plist"},
+@@ -768,7 +768,8 @@
  		{L"Accept-Language", L"en-us"},
  		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
  		{L"X-Xcode-Version", L"11.2 (11B41)"},
 +		{L"X-Apple-Client-App-Name", L"Xcode"},
-@@
- 	std::map<utility::string_t, utility::string_t> headers = {
+ 
+ 		{L"X-Apple-Identity-Token", encodedIdentityToken},
+@@ -1180,4 +1180,6 @@
  		{L"Content-Type", L"text/x-xml-plist"},
  		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription())},
  		{L"Accept", L"*/*"},
