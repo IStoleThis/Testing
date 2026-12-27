@@ -1,23 +1,22 @@
 Subject: [PATCH] Identify the Xcode client in Apple GrandSlam requests
 
-Add the client identity fields required by Apple's GrandSlam endpoint.
-Patch 0007 centralizes the cpd dictionary in ALTGrandSlamClientData(), so
-add capp there once; add the two HTTP headers to authentication requests and
-the client name to trusted-device two-factor requests.
+Add the Xcode client identity to the GrandSlam client data and HTTP headers.
+Patch 0007 centralizes cpd construction in ALTGrandSlamClientData(), so the
+client application value is added there once.
 
 Based on rileytestut/AltSign#68 and adapted to the source after patch 0007.
 ---
 diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
 --- a/AltSign/AppleAPI+Authentication.cpp
 +++ b/AltSign/AppleAPI+Authentication.cpp
-@@ -300,6 +300,7 @@ plist_t ALTGrandSlamClientData(std::shared_ptr<AnisetteData> anisetteData)
+@@ -301,6 +301,7 @@ plist_t ALTGrandSlamClientData(std::shared_ptr<AnisetteData> anisetteData)
  	std::map<std::string, std::string> values = {
  		{ "bootstrap", "true" },
 +		{ "capp", "Xcode" },
  		{ "icscrec", "true" },
  		{ "pbe", "false" },
  		{ "prkgen", "true" },
-@@ -1190,6 +1191,8 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
+@@ -1186,7 +1187,9 @@ pplx::task<plist_t> AppleAPI::SendAuthenticationRequest(std::map<std::string, pl
  	std::map<utility::string_t, utility::string_t> headers = {
  		{L"Content-Type", L"text/x-xml-plist"},
  		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription())},
@@ -26,10 +25,3 @@ diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authenticati
  		{L"Accept", L"*/*"},
  		{L"User-Agent", WideStringFromString(this->authenticationUserAgent())}
  	};
-@@ -1330,6 +1333,7 @@ web::http::http_request AppleAPI::MakeTwoFactorCodeRequest(
- 		{L"User-Agent", L"Xcode"},
- 		{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
- 		{L"X-Xcode-Version", L"11.2 (11B41)"},
-+		{L"X-Apple-Client-App-Name", L"Xcode"},
- 
- 		{L"X-Apple-Identity-Token", encodedIdentityToken},
