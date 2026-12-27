@@ -1,6 +1,6 @@
 # AltServer for Linux
 
-A Python-based Linux companion for [AltServer](https://altstore.io/) that helps install and refresh apps on iPhone and iPad over USB or Wi-Fi.
+A Python-based Linux companion for [AltServer](https://altstore.io/) that helps install and refresh apps on iPhone and iPad over USB, Wi-Fi, or Remotely.
 
 This repository is a community-maintained fork of [powenn/AltServer-Linux-PyScript](https://github.com/powenn/AltServer-Linux-PyScript). It includes compatibility updates, automated resource builds, and a patched AltStore build. See [Credits](#credits) and [LICENSE](LICENSE).
 
@@ -8,11 +8,10 @@ This repository is a community-maintained fork of [powenn/AltServer-Linux-PyScri
 
 ## What it does
 
-- Install and refresh apps over USB or Wi-Fi.
+- Install and refresh apps over USB, Wi-Fi, or Remotely.
 - Download and install the latest successfully built patched AltStore with one menu option.
 - Install another IPA that you provide.
 - Update the script and its helper components.
-- Optionally configure AltStore Remote AltServer support.
 
 ## Before you begin
 
@@ -109,6 +108,14 @@ Menu options may vary by platform and the components available on your system. U
 
 Wi-Fi discovery requires the network to allow local devices to communicate. Guest Wi-Fi, client isolation, some mesh configurations, and firewall rules can block discovery. Avahi/mDNS uses UDP port 5353.
 
+## Remote AltServer
+
+Remote AltServer is separate from ordinary Wi-Fi refresh. It requires additional pairing and a compatible VPN/network path. It is not needed for the basic setup in this guide.
+
+The feature is advanced and may not work with every third-party remote server or VPN provider. If Remote AltServer fails but ordinary Wi-Fi refresh works, turn **Prefer Remote AltServer** off in AltStore and use the normal Wi-Fi workflow while investigating the remote setup. See [loopback/README.md](loopback/README.md) for the optional WireGuard loopback component.
+
+Do not expose a pairing file, WireGuard private key, or VPN configuration in public support requests.
+
 ## Apple sign-in and Anisette
 
 Apple account sign-in requires Anisette data. This project supports the Anisette v3 protocol and can use a local Anisette service or compatible remote providers.
@@ -143,14 +150,6 @@ docker compose -f compose.anisette.yml down
 ```
 
 This step is optional. Most users should first get USB or Wi-Fi installation working with the default configuration.
-
-## Optional: Remote AltServer
-
-Remote AltServer is separate from ordinary Wi-Fi refresh. It requires additional pairing and a compatible VPN/network path. It is not needed for the basic setup in this guide.
-
-The feature is advanced and may not work with every third-party remote server or VPN provider. If Remote AltServer fails but ordinary Wi-Fi refresh works, turn **Prefer Remote AltServer** off in AltStore and use the normal Wi-Fi workflow while investigating the remote setup. See [loopback/README.md](loopback/README.md) for the optional WireGuard loopback component.
-
-Do not expose a pairing file, WireGuard private key, or VPN configuration in public support requests.
 
 ## Troubleshooting
 
