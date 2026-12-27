@@ -62,6 +62,10 @@ jobs:
           # Sign-in like PlumeImpactor and Sidelight, again after HTTP 503 (patch 0007)
           grep -q "Signing in again in " AltServer-${{ matrix.arch }}
           grep -q "answered HTTP 503 three times in a row" AltServer-${{ matrix.arch }}
+          # Identify Xcode in Apple GrandSlam requests (patch 0008)
+          grep -q "X-Apple-Client-App-Name" AltServer-${{ matrix.arch }}
+          grep -q "com.apple.dt.Xcode" AltServer-${{ matrix.arch }}
+          grep -q "capp" AltServer-${{ matrix.arch }}
 
       - uses: actions/upload-artifact@v4
         with:
