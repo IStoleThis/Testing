@@ -1,6 +1,6 @@
 # Patched AltServer-Linux
 
-`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r4` release on x86_64 and aarch64 instead
+`main.py` downloads AltServer from this repository's `altserver-ldid-1.7.4-r7` release on x86_64 and aarch64 instead
 of NyaMisty's AltServer-Linux v0.0.5. That release is built from the files in this folder by
 `.github/workflows/build-altserver.yml`.
 
@@ -71,6 +71,9 @@ On top of AltServer-Linux `78764512` (`versions.env` pins every source):
   `Content-Type`, `Accept: */*`, `User-Agent` and `X-MMe-Client-Info` only, and every anisette value in `cpd`), and the
   whole sign-in again after HTTP 503 at either password step (see above). The log says what Apple answered, for
   example `GrandSlam answered complete with HTTP 503 (a web page of 190 bytes).`
+- `patches/upstream/0008-…`: identifies the Xcode client in GrandSlam `cpd` and the init/complete request headers, and
+  adds the client name to trusted-device two-factor requests. This fixes Apple's December 25, 2026 rejection of
+  unnamed app sign-ins with `-20970`.
 - `patches/altserver-linux/0002-…`: AltServer-Linux reads that User-Agent from an optional `User-Agent` field of the
   anisette server's JSON and fetches fresh anisette data between sign-in steps.
 - `patches/altserver-linux/0003-…`: AltServer-Linux passes Apple's resync value to the anisette server as `?sim=`.
