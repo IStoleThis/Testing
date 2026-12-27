@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] Use pointer-sized storage for the DNS-SD service reference
+
+DNSServiceRef is an opaque pointer (struct _DNSServiceRef_t *), not a
+32-bit integer. On 64-bit Linux, passing the address of ctypes.c_int()
+to DNSServiceRegister gives the C library only four bytes of storage for
+an eight-byte pointer. Use ctypes.c_void_p so the output parameter has
+the correct size.
+
+Also stop the helper when registration fails. Previously it printed a
+nonzero DNSServiceRegister result and then waited forever, leaving a
+misleading live Python process even though no service was registered.
+
+---
+ libraries/dnssd_loader/dnssd_loader.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/libraries/dnssd_loader/dnssd_loader.cpp b/libraries/dnssd_loader/dnssd_loader.cpp
+--- a/libraries/dnssd_loader/dnssd_loader.cpp
++++ b/libraries/dnssd_loader/dnssd_loader.cpp
+@@ -24,6 +24,6 @@ DNSServiceErrorType DNSSD_API DNSServiceRegister
+-        // python3 -c 'from ctypes import *; sdRef = c_int(); CDLL('libdns_sd.so').DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, txtLen, txtRecord, None, None)'
++        // python3 -c 'from ctypes import *; sdRef = c_void_p(); CDLL('libdns_sd.so').DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, txtLen, txtRecord, None, None)'
+         std::string pyCommand = "from ctypes import *; dll = CDLL('libdns_sd.so'); ";
+ 
+-        pyCommand += "sdRef = c_int(); ";
++        pyCommand += "sdRef = c_void_p(); ";
+ #define INT_ARG(argname) (std::string("") + #argname " = " + std::to_string(argname) + "; ")
+ #define STR_ARG(argname) (argname ? std::string(#argname " = br'") + argname + "'; " : std::string(#argname " = None; "))
+@@ -45,5 +45,6 @@ DNSServiceErrorType DNSSD_API DNSServiceRegister
+         pyCommand += "txtRecord = b'" + txtRecordHex + "'; ";
+         pyCommand += "ret = dll.DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, port, txtLen, txtRecord, None, None); ";
+         pyCommand += "print('DNSServiceRegister result: %d' % ret); ";
++        pyCommand += "if ret != 0: raise SystemExit(ret); ";
+ 
+         pyCommand += "from threading import Event; Event().wait(); ";
+ 
+-- 
+2.43.0
