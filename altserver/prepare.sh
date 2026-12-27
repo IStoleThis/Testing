@@ -73,7 +73,7 @@ echo "$LDID_HPP_SHA256  ldid/ldid.hpp" | sha256sum -c --quiet
 
 for patch in "$here"/patches/upstream/*.patch; do
     echo "Applying upstream patch: $(basename "$patch")"
-    git apply --whitespace=nowarn "$patch"
+    git apply --ignore-whitespace --whitespace=nowarn "$patch"
 done
 cd ..
 
