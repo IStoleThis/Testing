@@ -32,6 +32,7 @@ class MainLoopTests(unittest.TestCase):
                 "CheckNetworkConnection": Mock(return_value=True),
                 "SelfUpdate": Mock(),
                 "CheckResource": Mock(),
+                "DownloadPatchedAltStore": Mock(return_value=main.PATCHED_ALTSTORE_PATH),
                 "CheckUpdate": Mock(return_value=update_available),
                 "DownloadUpdates": Mock(side_effect=lambda: self.events.append("download") or False),
                 "getSUDO": Mock(),
@@ -66,14 +67,14 @@ class MainLoopTests(unittest.TestCase):
 
     def test_i_installs_altstore_without_asking_which_file_or_phone(self):
         output = self.run_main(["i", "me@example.com", "e"])
-        self.assertEqual(self.installer_runs, [main.ALTSTORE_PATH])
+        self.assertEqual(self.installer_runs, [main.PATCHED_ALTSTORE_PATH])
         self.assertIn("Installing to iPhone (UDID1)", output)
         self.assertFalse([prompt for prompt in self.prompts if "y/n" in prompt or "index" in prompt], self.prompts)
 
     def test_i_asks_which_phone_when_there_are_several(self):
         devices = [main.iDevice("iPhone", "UDID1"), main.iDevice("iPad", "UDID2")]
         self.run_main(["i", "1", "me@example.com", "e"], devices=devices)
-        self.assertEqual(self.installer_runs, [main.ALTSTORE_PATH])
+        self.assertEqual(self.installer_runs, [main.PATCHED_ALTSTORE_PATH])
         self.assertTrue(any("index" in prompt for prompt in self.prompts))
 
     def test_f_installs_the_file_entered(self):

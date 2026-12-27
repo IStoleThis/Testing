@@ -3,6 +3,10 @@ import os
 import subprocess
 import tempfile
 import unittest
+import hashlib
+import io
+import plistlib
+import zipfile
 from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -64,6 +68,52 @@ class InstallCommandTests(QuietTestCase):
         self.assertIsNone(manager.selectedDevice)
 
 
+class PatchedAltStoreDownloadTests(QuietTestCase):
+    def make_ipa(self):
+        content = io.BytesIO()
+        with zipfile.ZipFile(content, "w") as archive:
+            archive.writestr("Payload/AltStore.app/Info.plist", plistlib.dumps({
+                "CFBundleIdentifier": main.ALTSTORE_BUNDLE_ID,
+                "CFBundleShortVersionString": "2.3.4",
+            }))
+        return content.getvalue()
+
+    def test_downloads_release_asset_checks_digest_and_app_identity(self):
+        data = self.make_ipa()
+        release = Mock()
+        release.json.return_value = {"assets": [{
+            "name": main.ALTSTORE_PATCHED_ASSET,
+            "state": "uploaded",
+            "browser_download_url": "https://example.invalid/AltStore-patched.ipa",
+            "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+        }]}
+        download = Mock(content=data)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(main, "RESOURCE_DIRECTORY", directory), \
+                patch.object(main, "PATCHED_ALTSTORE_PATH", os.path.join(directory, main.ALTSTORE_PATCHED_ASSET)), \
+                patch.object(main.requests, "get", side_effect=[release, download]) as get:
+            path = main.DownloadPatchedAltStore()
+            self.assertEqual(Path(path).read_bytes(), data)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_args_list[1].args[0], "https://example.invalid/AltStore-patched.ipa")
+
+    def test_rejects_a_download_with_the_wrong_digest(self):
+        data = self.make_ipa()
+        release = Mock()
+        release.json.return_value = {"assets": [{
+            "name": main.ALTSTORE_PATCHED_ASSET,
+            "state": "uploaded",
+            "browser_download_url": "https://example.invalid/AltStore-patched.ipa",
+            "digest": "sha256:" + ("0" * 64),
+        }]}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(main, "RESOURCE_DIRECTORY", directory), \
+                patch.object(main, "PATCHED_ALTSTORE_PATH", os.path.join(directory, main.ALTSTORE_PATCHED_ASSET)), \
+                patch.object(main.requests, "get", side_effect=[release, Mock(content=data)]):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                main.DownloadPatchedAltStore()
+
+
 class CompatibilityTests(QuietTestCase):
     def check(self, ios, answer="n", file_path=None, arch="armv7"):
         manager = main.InstallationManager()
@@ -95,6 +145,7 @@ class CompatibilityTests(QuietTestCase):
 
     def test_altstore_minimum_ios(self):
         self.assertEqual(self.check("13.7"), (False, True))
+        self.assertEqual(self.check("13.7", file_path=main.PATCHED_ALTSTORE_PATH), (False, True))
         # Your own IPA is not held to AltStore's minimum
         self.assertEqual(self.check("13.7", file_path="/tmp/app.ipa"), (True, False))
 
