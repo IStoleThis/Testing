@@ -94,3 +94,48 @@ cp /tmp/AltServer-Linux/build/AltServer-x86_64 resource/AltServer
 
 If you rebuild with different patches, bump `RELEASE_TAG` in `versions.env` and `ALTSERVER_RELEASE` in `main.py`
 together, so existing installs download the new binary.
+
+## Apple sign-in investigation — 27 December 2026
+
+The December 25 Apple rejection (`Apple.APIError -20970`) is still under investigation.
+Patch 0008 adds the Xcode client identity, but that change has not yet been confirmed
+to complete a real sign-in. A later AltStore attempt also displayed a response-parsing
+error indicating that the received response content type was not text or JSON. That
+message has not yet been tied to a particular HTTP response; it does not by itself
+prove whether the unexpected response came from Apple, AltServer, or another layer.
+
+PR [#21 — Add safe Apple sign-in diagnostics](https://github.com/IStoleThis/Testing/pull/21)
+adds four flushed, secret-safe stderr trace points around the Apple GrandSlam
+authentication path:
+
+- `AppleAPI::Authenticate entered`
+- `AuthenticateAttempt entered`
+- `GrandSlam request dispatch starting`
+- `GrandSlam HTTP response received`
+
+The PR's x86_64 and aarch64 build jobs passed in Actions run
+[52065330910](https://github.com/IStoleThis/Testing/actions/runs/52065330910).
+The diagnostic x86_64 artifact was downloaded to `~/Downloads/AltServer-x86_64`.
+On 27 December, inspection confirmed all four `[AUTH-DIAG]` strings in that
+executable and in the executable image of each of three running instances
+(PIDs 26657, 26825 and 26954). Their stderr destinations are:
+
+- PID 26657: `~/.xsession-errors`
+- PID 26825: `~/.xsession-errors`
+- PID 26954: the launching terminal (`/dev/pts/0`)
+
+The previous `~/resource/AltServer` binary is not the diagnostic executable;
+the running instances are launched from `~/Downloads/AltServer-x86_64`.
+This distinction matters when checking logs or replacing the installed binary.
+
+**Current status:** the diagnostic build is confirmed running, but no
+`[AUTH-DIAG]` trace from a controlled sign-in attempt has been collected yet.
+Next, inspect the filtered contents of `~/.xsession-errors` and identify the
+AltServer listener/process before making one controlled sign-in attempt. Do not
+collect or publish raw Anisette payloads, credentials, verification codes, device
+identifiers, or unfiltered authentication logs. Avoid repeated sign-in attempts
+while diagnosing the response-format failure.
+
+**Not yet verified:** successful Apple ID authentication, trusted-device
+two-factor completion, and successful AltStore installation/refresh after sign-in.
+PR #21 remains open and unmerged pending diagnosis and validation.
