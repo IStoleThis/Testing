@@ -1,128 +1,202 @@
-# AltServer-Linux-PyScript
+# AltServer for Linux
 
-## About the script 
+A Python-based Linux companion for [AltServer](https://altstore.io/) that helps install and refresh apps on iPhone and iPad over USB or Wi-Fi.
 
-It's a script to make the operation of AltServer-Linux easier so you could sideload with Linux easyily
+This repository is a community-maintained fork of [powenn/AltServer-Linux-PyScript](https://github.com/powenn/AltServer-Linux-PyScript). It includes compatibility updates, automated resource builds, and a patched AltStore build. See [Credits](#credits) and [LICENSE](LICENSE).
 
-# Features
+> **Status:** USB and Wi-Fi workflows are the recommended starting point. Remote AltServer is an advanced, optional feature and may depend on VPN and network configuration. You do not need Remote AltServer for ordinary Wi-Fi refreshes.
 
-- [x] WiFi Refreshing
-- [x] WiFi Installation
-- [x] Tethered Refreshing
-- [x] Tethered Installation
-- [x] Remote Refreshing
-- [x] Remote Installation
-- [x] Install your own iPA file by entering the absolute path
-- [x] Script Updating
-- [x] Independently Resource Updating
+## What it does
 
-# Getting start
+- Install and refresh apps over USB or Wi-Fi.
+- Download and install the latest successfully built patched AltStore with one menu option.
+- Install another IPA that you provide.
+- Update the script and its helper components.
+- Optionally configure AltStore Remote AltServer support.
 
-`apt setup dependencies`
+## Before you begin
+
+You need:
+
+- A Linux computer on a supported distribution.
+- Python 3 and internet access.
+- An iPhone or iPad, a USB cable, and a working Apple account.
+- Your device unlocked and available to trust the computer.
+- The computer and device on the same local network for Wi-Fi mode.
+
+**Important:** This project is an unofficial community fork and is not affiliated with Apple or AltStore. You still use your own Apple account. Never share your Apple password, verification codes, device pairing records, or generated VPN keys in an issue or support request.
+
+## 1. Install system dependencies
+
+Choose the instructions for your distribution.
+
+### Ubuntu / Debian
+
+Open a terminal and run:
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-requests curl git usbmuxd \
+  libimobiledevice6 libimobiledevice-utils avahi-daemon \
+  libavahi-compat-libdnssd-dev
 ```
-sudo apt-get install usbmuxd libimobiledevice6 libimobiledevice-utils
-```
-```
-sudo apt-get install wget curl libavahi-compat-libdnssd-dev
-```
 
-`Fedora setup dependencies`
-```
-sudo dnf install python3-requests usbmuxd libimobiledevice-utils avahi-compat-libdns_sd-devel
+### Fedora
+
+```bash
+sudo dnf install -y python3 python3-requests curl git usbmuxd \
+  libimobiledevice-utils avahi avahi-compat-libdns_sd-devel
 ```
 
-`libimobiledevice-utils` provides `idevice_id`, `ideviceinfo`, and `idevicepair`.
-The Avahi development package provides the unversioned `libdns_sd.so` loaded by
-AltServer. Connect and unlock your device, accept the Trust prompt, and run
-`idevicepair pair` if pairing is needed.
+Other distributions may use different package names. You need Python 3, the Python `requests` package, usbmuxd, libimobiledevice utilities, and Avahi/DNS-SD compatibility libraries.
 
-These packages address local dependencies; Apple account authentication has
-separate requirements (see Anisette data below).
+## 2. Download the project
 
-# Usage
+Clone the repository and enter its folder:
 
-`curl https://raw.githubusercontent.com/IStoleThis/Testing/rewrite/main.py > main.py`
+```bash
+git clone https://github.com/IStoleThis/Testing.git
+cd Testing
+```
 
-`python3 main.py`
+The default branch is `rewrite`. If you download a ZIP instead, extract it and open a terminal in the extracted folder.
 
-You only need the `curl` command once. Each time it starts, `main.py` checks this repository for a newer version of itself, installs it and restarts (the previous version is kept as `main.py.old`). It skips this when run from a git clone, where `git pull` updates it, or when `ALTSERVER_SCRIPT_NO_UPDATE=1` is set, for example while you edit `main.py`. Newer versions of AltServer, AltStore and netmuxd are also downloaded at start, before anything runs. The `u` option installs every update without asking and restarts the script when it needs to.
+## 3. Connect and trust your device
 
-`i` downloads the latest successfully published patched AltStore IPA and installs it. With one phone connected it installs to that phone right away; with several it asks which one. `f` asks for the path of an `.ipa` file and installs that instead.
+1. Connect your iPhone or iPad to the computer with USB.
+2. Unlock the device.
+3. If prompted, tap **Trust** and enter your device passcode.
+4. If device pairing is needed, run:
 
-**Remote AltServer (AltStore 2.3)**
+```bash
+idevicepair pair
+```
 
-AltStore's Remote AltServer setup (in AltStore's settings) installs apps without a computer once it is set up. Its "Pair with AltServer" step needs this computer once, over USB: plug the phone in, unlock it, press `t` for USB tethered mode, then tap "Pair with AltServer" in AltStore and "Trust" on the phone. AltServer makes the pairing file with the pairing helper from `pairing/` (downloaded to `resource/altserver-pairing`); `logs/altserver-daemon.log` shows how it went. Press `w` afterwards to go back to Wi-Fi mode.
+Keep the device connected for the first setup.
 
-To install apps, Remote AltServer needs a VPN on the phone that sends AltStore's connections for `10.7.0.1` back to the phone itself. That was LocalDevVPN, which Apple removed from the App Store in December 2026 (a copy you already have keeps working). Instead, you can use the WireGuard app from the App Store, with this computer answering the tunnel: press `v`, accept the suggested address, scan the QR code in WireGuard (+, Create from QR code), turn LocalDevVPN off and the WireGuard tunnel on. The script then answers the tunnel whenever it runs, with `altserver-loopback` from `loopback/` (see [loopback/README.md](loopback/README.md)); `logs/loopback.log` shows whether the phone connects and whether its pairing service answers AltStore. Only traffic for `10.7.0.1` goes through the tunnel. The phone has to be on Wi-Fi (iOS doesn't answer over cellular data) and reach this computer: away from home, forward UDP port 51820 on your router to this computer and enter your public address or DNS name at `v` instead. The keys are in `wireguard-loopback.conf` next to `main.py`; deleting it makes new ones, and the phone then needs the new QR code. If AltStore can't reach the phone with either VPN, switch off "Prefer Remote AltServer" in AltStore's settings to refresh through this computer in Wi-Fi mode instead.
+## 4. Start the script
 
-**Known issues**
+From the project folder, run:
 
-- NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022). On iOS 26.4 and later, apps it signs (including AltStore) crash on launch, and on iOS 18 and later it can leave other sideloaded apps unverified. On x86_64 and aarch64 this fork downloads AltServer-Linux rebuilt with the fixes from AltServer-Windows 1.7.4 instead, and replaces an existing v0.0.5 binary on the next start (see [altserver/README.md](altserver/README.md)). Other architectures still get v0.0.5, and the script warns before installing on iOS 26.4 or later there.
-- netmuxd's own x86_64 release (v0.4.4) crashes with "Illegal instruction" on processors without AVX, such as Atom, Celeron and Pentium Silver chips and Core processors older than Haswell, and needs glibc 2.38 or newer. On Linux it also lists phones on the network with an address AltServer can't read, so AltStore fails to refresh over Wi-Fi with "AltServer.ServerError 2001" even though the phone shows up. This fork builds the same version, patched, as static binaries that run on any x86-64 or ARMv8 processor and downloads those instead (see [netmuxd/README.md](netmuxd/README.md)).
-- AltServer keeps its signing certificate in `AltServerData` next to `main.py`. Keep that folder: without it AltServer revokes the existing certificate, and apps signed with it stop launching.
-- Output of AltServer, netmuxd and the WireGuard loopback goes to the `logs` folder.
-- **Anisette data.** This fork supports [Dadoum's anisette-v3-server](https://github.com/Dadoum/anisette-v3-server) directly. To run your own server on the same Linux machine, install Docker Compose and start it from this repository with `docker compose -f compose.anisette.yml up -d`. It listens only on `127.0.0.1:6969`, keeps its provisioning library in a persistent Docker volume, and is tried before the compatible public servers. The server receives a random identity and provisioning data, never your Apple ID, password or verification codes. The script stores each server's identity in `resource/anisette-v3.json`; keep that file, and keep the Docker volume, so provisioning survives restarts. An identity is tied to the server's client info: if that changes, the script provisions a new one. When a server reports a Mac that Apple refuses (a system written `macOS`, which gets HTTP 503 since November 2026, as mac-ani.jkcoxson.com does since December 2026, or Mac OS X older than 11), the script presents a current Mac written `Mac OS X` instead (see [altserver/README.md](altserver/README.md)). To use only a different server, set `ALTSERVER_ANISETTE_V3_SERVER`; to override the client profile, set both `ALTSERVER_ANISETTE_CLIENT_INFO` and `ALTSERVER_ANISETTE_USER_AGENT` together.
-- If you fork this repository, set `SCRIPT_REPO` at the top of `main.py` to your fork, or `main.py` updates itself from this repository instead.
+```bash
+python3 main.py
+```
 
-To see why an app closes on launch, run `idevicesyslog | grep -iE "altstore|amfi|codesign|signature"` while you open it, or copy the crash reports with `idevicecrashreport -k -e ./crashes` and open the `AltStore-*` one (add `-n` to either over Wi-Fi). A `CODESIGNING` termination or an AMFI message about the signature means the signature was rejected.
+Follow the on-screen menu. The script checks for its supported helper components and downloads the required release builds. Keep the terminal open while using AltServer.
 
-**If WiFi refreshing is not working**
+If your Linux distribution requires elevated permissions for USB device access, configure the appropriate udev rules for your distribution rather than routinely running the entire script as root.
 
-A phone only announces itself on the network, which Wi-Fi mode needs, once Wi-Fi sync is on (Finder and iTunes call it "Show this iPhone when on Wi-Fi"). Plug the phone in, unlock it and press `w`: the script turns Wi-Fi sync on over USB, switches to Wi-Fi mode and waits up to 15 seconds for the phone to show up over Wi-Fi. Installing with `i` or `f` over USB turns it on as well. Once it says "Found … over Wi-Fi", you can unplug the phone; `p` shows how each phone is connected. If the phone never shows up, check that the network lets devices see each other (guest networks and some mesh routers don't) and that no firewall blocks mDNS (UDP port 5353).
+## Everyday use
 
-In Wi-Fi mode netmuxd runs next to usbmuxd, on a socket of its own (`/var/run/netmuxd`), and AltServer reaches phones through it. Neither stops the other, so plugging a phone in, which makes the system start usbmuxd, doesn't break Wi-Fi mode. To use libimobiledevice tools over Wi-Fi yourself, point them at netmuxd: `USBMUXD_SOCKET_ADDRESS=UNIX:/var/run/netmuxd idevice_id -n`. When netmuxd doesn't answer, the script says whether it runs, in which state, and what it last wrote to `logs/netmuxd.log`, which also lists the phones netmuxd sees announcing themselves on the network.
+| Menu option | What it does |
+|---|---|
+| `w` | Switch to Wi-Fi mode / enable Wi-Fi syncing for a connected device. |
+| `t` | Switch to USB tethered mode. |
+| `i` | Download the latest successfully published patched AltStore IPA and install it. |
+| `f` | Install an IPA from a file path you choose. |
+| `u` | Install available component updates. |
+| `p` | Show connected devices and their connection mode. |
 
-AltStore finds AltServer through Avahi. Check the two services, if they aren't up and running, then these commands down below will start them
+Menu options may vary by platform and the components available on your system. Use the descriptions printed by the running script as the source of truth.
 
-`avahi-daemon.service` and `avahi-daemon.socket`
+### Wi-Fi refresh
 
-**Check the status**
+1. Connect the device by USB the first time.
+2. Unlock it and accept the Trust prompt.
+3. Start the script and choose `w`.
+4. Wait until the script reports that the device has been found over Wi-Fi.
+5. You can then disconnect the USB cable, provided the device and computer remain on the same network.
 
-`systemctl status avahi-daemon.service`
+Wi-Fi discovery requires the network to allow local devices to communicate. Guest Wi-Fi, client isolation, some mesh configurations, and firewall rules can block discovery. Avahi/mDNS uses UDP port 5353.
 
-`systemctl status avahi-daemon.socket`
+## Apple sign-in and Anisette
 
-**Start**
+Apple account sign-in requires Anisette data. This project supports the Anisette v3 protocol and can use a local Anisette service or compatible remote providers.
 
-`systemctl start avahi-daemon.service`
+- A remote Anisette provider receives Anisette identity/provisioning information. It does **not** need your Apple ID password or verification code.
+- Your Apple account credentials are used for Apple's sign-in flow. Only enter them into the application when you initiated the sign-in yourself.
+- For stronger control over where Anisette data is processed, advanced users can run their own Anisette service. See [the optional self-hosted setup](#optional-self-hosted-anisette).
+- Do not post Anisette state files, logs containing authentication details, or provisioning data publicly.
 
-`systemctl start avahi-daemon.socket`
+### Apple sign-in investigation and fix
 
-**To run automatically on boot use the *enable* command**
+An earlier authentication failure was traced to the Apple client identity used by AltStore Classic's embedded AltSign GrandSlam sign-in flow. The patched build supplies the Xcode client identity consistently in the relevant request headers. This addressed the reported `-20970` sign-in failure.
 
-`systemctl enable avahi-daemon.service`
+The fix was merged in [PR #23](https://github.com/IStoleThis/Testing/pull/23) and validated with a successful Apple sign-in and app sideload on a real device. The current `i` workflow installs the latest successfully published patched AltStore build.
 
-`systemctl enable avahi-daemon.socket`
+For technical background, scope, and troubleshooting guidance, see [docs/apple-sign-in.md](docs/apple-sign-in.md).
 
-# Want to use it as an app?
+**Do not assume every authentication error has the same cause.** HTTP 503, `-29004`, and Anisette connection errors can arise at different stages. A successful normal Wi-Fi refresh does not prove that Remote AltServer is configured correctly.
 
-![Screenshot](https://github.com/powenn/AltServer-Linux-PyScript/blob/rewrite/Images/01.png)
+## Optional: self-hosted Anisette
 
-`curl https://raw.githubusercontent.com/powenn/AltServer-Linux-PyScript/rewrite/AltServer.desktop > AltServer.desktop`
+Advanced users can run the supported Anisette v3 service locally with Docker Compose:
 
-You might want to give it an app icon  
-I am using `https://altstore.io/images/AltStore_AppIcon-p-500.png` as app icon  
-download the image and edit the desktop file
+```bash
+docker compose -f compose.anisette.yml up -d
+```
 
-set  
-`Icon=THE_ABSOLUTE_PATH_OF_THE_IMAGE`  
-set  
-`Path=THE_DIR_WHICH_CONTAINS_THE_PYTHON_SCRIPT`  
-then  
-`sudo cp 'THE_DESKTOP_ENTRY_FILE' '/usr/share/applications/AltServer.desktop'`
+The supplied Compose configuration binds the service to the local machine rather than exposing its port to the network. Keep the persistent Docker volume so its provisioning data survives restarts. Stop it with:
 
-[Demo video](https://github.com/powenn/AltServer-Linux-PyScript/discussions/7)
+```bash
+docker compose -f compose.anisette.yml down
+```
 
-# Credits
+This step is optional. Most users should first get USB or Wi-Fi installation working with the default configuration.
 
-[NyaMisty](https://github.com/NyaMisty) for [AltServer-Linux](https://github.com/NyaMisty/AltServer-Linux)
+## Optional: Remote AltServer
 
-[powenn](https://github.com/powenn) for [AltServer-Linux-PyScript](https://github.com/powenn/AltServer-Linux-PyScript)
+Remote AltServer is separate from ordinary Wi-Fi refresh. It requires additional pairing and a compatible VPN/network path. It is not needed for the basic setup in this guide.
 
-[jkcoxson](https://github.com/jkcoxson) for [netmuxd](https://github.com/jkcoxson/netmuxd)
+The feature is advanced and may not work with every third-party remote server or VPN provider. If Remote AltServer fails but ordinary Wi-Fi refresh works, turn **Prefer Remote AltServer** off in AltStore and use the normal Wi-Fi workflow while investigating the remote setup. See [loopback/README.md](loopback/README.md) for the optional WireGuard loopback component.
 
-[Dadoum](https://github.com/Dadoum) for [Provision](https://github.com/Dadoum/Provision) and the anisette v3 protocol
+Do not expose a pairing file, WireGuard private key, or VPN configuration in public support requests.
 
-[jkcoxson](https://github.com/jkcoxson), SideStore and StikStore for the Mac anisette servers
+## Troubleshooting
 
-[Macley](https://github.com/Macleykun) for testing and figure out avahi-daemon issue
+### The device is not detected
+
+- Unlock the device and accept the Trust prompt.
+- Try another USB cable or port.
+- Check that usbmuxd is installed and running.
+- Run `idevice_id -l` to see whether libimobiledevice detects the device.
+- If pairing is needed, run `idevicepair pair`.
+
+### Wi-Fi discovery does not work
+
+- First connect by USB and choose `w` in the script.
+- Confirm the device and computer are on the same non-guest network.
+- Check that Avahi is running and that UDP 5353/mDNS is not blocked.
+- Avoid networks with wireless client isolation.
+
+### Apple sign-in fails
+
+- Check Apple's service status and try again later if the response is temporary.
+- Make sure the script and helper components are up to date.
+- Distinguish an Anisette provider connection error from an Apple authentication response such as HTTP 503 or an environment mismatch such as `-29004`.
+- Do not repeatedly switch providers as a first troubleshooting step; providers may supply different client identities.
+- See [the Apple sign-in investigation](docs/apple-sign-in.md).
+
+### An app installs but closes immediately
+
+A signing or provisioning problem may be responsible. Check the terminal output first. Do not post full device logs publicly; remove Apple account details, device identifiers, pairing data, and other private information before sharing diagnostic excerpts.
+
+## Privacy and security
+
+- Never commit passwords, Apple verification codes, API tokens, private keys, pairing records, or personal log files.
+- Local state, downloaded resources, logs, signing data, and WireGuard configuration are excluded by `.gitignore`. Keep these files private and back them up securely when needed.
+- Review the [Security Policy](SECURITY.md) before reporting a vulnerability.
+- Public issue reports should include only the minimum redacted diagnostic information needed to reproduce a problem.
+
+## Credits
+
+This project builds on the work of:
+
+- [powenn](https://github.com/powenn) — original AltServer Linux Python script.
+- [NyaMisty](https://github.com/NyaMisty) — AltServer-Linux.
+- [jkcoxson](https://github.com/jkcoxson) — netmuxd and related tooling.
+- [Dadoum](https://github.com/Dadoum) — Provision and Anisette v3 protocol.
+- [AltStore team](https://altstore.io/) — AltStore and AltSign.
+- [Cloudflare](https://github.com/cloudflare/boringtun) — boringtun.
+
+See [LICENSE](LICENSE) for the applicable license and redistribution terms.
