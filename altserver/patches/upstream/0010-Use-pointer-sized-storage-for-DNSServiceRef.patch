@@ -18,7 +18,7 @@ misleading live Python process even though no service was registered.
 diff --git a/libraries/dnssd_loader/dnssd_loader.cpp b/libraries/dnssd_loader/dnssd_loader.cpp
 --- a/libraries/dnssd_loader/dnssd_loader.cpp
 +++ b/libraries/dnssd_loader/dnssd_loader.cpp
-@@ -24,7 +24,7 @@ DNSServiceErrorType DNSSD_API DNSServiceRegister
+@@ -24,6 +24,6 @@ DNSServiceErrorType DNSSD_API DNSServiceRegister
 -        // python3 -c 'from ctypes import *; sdRef = c_int(); CDLL('libdns_sd.so').DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, txtLen, txtRecord, None, None)'
 +        // python3 -c 'from ctypes import *; sdRef = c_void_p(); CDLL('libdns_sd.so').DNSServiceRegister(byref(sdRef), flags, interfaceIndex, name, regtype, domain, host, txtLen, txtRecord, None, None)'
          std::string pyCommand = "from ctypes import *; dll = CDLL('libdns_sd.so'); ";
