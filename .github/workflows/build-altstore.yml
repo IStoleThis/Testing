@@ -12,7 +12,7 @@ on:
       - .github/workflows/build-altstore.yml
       - altserver/README.md
   push:
-    branches: [rewrite]
+    branches: [rewrite, fix/altstore-grandslam-identity]
     paths: [.github/workflows/build-altstore.yml]
 
 permissions:
