@@ -421,3 +421,90 @@ capture the helper's `DNSServiceRegister result`, and confirm whether
 return code confirms the API accepted the registration request, but
 discovery must still be verified independently. Do not stop netmuxd or
 restart Avahi while it is carrying active device connections.
+
+### Apple GrandSlam -20970 investigation update — 27 December 2026
+
+The user confirmed the affected client is **AltStore Classic 2.3.4 on iPhone**. The
+Linux AltServer is now running the build containing the Bonjour pointer-size fix
+(PR #22), and the user confirmed that AltServer is advertising successfully:
+`avahi-browse -rt _altserver._tcp` returned the `Tinkerpad` service on
+`192.168.0.215:39081` (TXT `serverID=1234567`). This supersedes the earlier
+empty browse result and the old listener/port snapshots above. Do not reuse
+historical PIDs or ports from those snapshots.
+
+#### Confirmed Apple-side change
+
+The current evidence strongly identifies the present `-20970` as Apple's
+December 25 GrandSlam client-identification rejection, not a bad password or
+a Bonjour failure:
+
+- [AltStore issue #1922](https://github.com/altstoreio/AltStore/issues/1922)
+  reports the same `-20970` from official AltServer 1.8.7 across multiple
+  macOS versions and iOS devices.
+- [SideInstaller issue #260](https://github.com/FrizzleM/SideInstaller/issues/260)
+  documents that Apple's initial `init` request returns `-20970` before
+  the password is sent or checked. Do not keep retrying or change the Apple
+  ID password because of this specific error.
+- SideInstaller 2.7.1 reports a working fix: explicitly identify the client
+  app in the GrandSlam request. Its changelog says it now identifies itself
+  as SideInstaller. This is independent evidence that the missing app identity
+  is the immediate cause of the first rejection.
+- [AltSign PR #68](https://github.com/rileytestut/AltSign/pull/68) adds
+  `capp=Xcode` to the client dictionary and adds
+  `X-Apple-Client-App-Name: Xcode` plus
+  `X-Apple-I-Client-Bundle-Id: com.apple.dt.Xcode` to authentication
+  headers. The PR is open and unmerged in the latest inspected state. Its
+  discussion reports that the change gets past `-20970`, but the test then
+  fails at the next Apple check with `-29004`; it does not establish a
+  complete successful sign-in.
+
+#### What this means for this repository
+
+Patch
+`patches/upstream/0008-Identify-the-Xcode-client-in-Apple-GrandSlam-sign-in.patch`
+already adds the same Xcode client identity to this Linux AltServer's
+GrandSlam init/complete requests and trusted-device two-factor requests.
+Therefore, blindly adding the same four headers again is not the next fix.
+
+The key unresolved question is **which component is making the failing
+GrandSlam request**. The user's error is shown in AltStore Classic on the
+iPhone. Earlier controlled process/socket snapshots during the iPhone spinner
+showed no connection to the Linux AltServer listener and no
+`[AUTH-DIAG]` markers. Those observations are consistent with the iPhone
+AltStore app performing its own Apple sign-in request directly, rather than
+routing that credential sign-in through this Linux AltServer. They are not
+conclusive for the current run, but they make an AltServer-only patch an
+unproven fix for the iPhone Settings sign-in screen.
+
+The Xcode identity used by AltSign PR #68 is appropriate to that AltSign
+implementation, but do not blindly copy it into a different app if that app
+has its own client identity. A client should identify itself consistently
+with its actual app name and bundle identifier.
+
+#### Next investigation
+
+1. Inspect the AltStore 2.3.4 sign-in flow and its pinned AltSign dependency
+   to establish whether the iPhone Settings sign-in uses the same GrandSlam
+   implementation as AltServer, and whether the client identity is added to
+   both `init` and `complete`.
+2. Compare that code with SideInstaller 2.7.1 and AltSign PR #68. Identify the
+   correct AltStore app name and bundle identifier from its own project
+   metadata; do not assume Xcode is the right identity for the iOS app.
+3. Treat `-29004` as a possible subsequent anisette-identity screening
+   failure only after `-20970` is passed. The December 26 iLoader analysis
+   reports that many newly provisioned identities are rejected and that
+   device-ID case must match the identity used at provisioning. Do not
+   transplant its hard-coded client-info values or retry loop without
+   verifying compatibility with this repository's anisette provider and
+   device-ID handling.
+4. Keep the working AltServer and netmuxd/device transport running. Do not
+   repeat sign-in merely to collect more logs, and never capture or publish
+   passwords, 2FA codes, anisette payloads, device identifiers, or raw
+   authentication bodies.
+
+**Current status:** Bonjour advertisement is now confirmed working. The
+December 25 `-20970` cause is strongly identified as missing GrandSlam app
+identity. The Linux AltServer patch already contains an Xcode identity, but
+the iPhone AltStore 2.3.4 sign-in path has not yet been proven to use that
+server path or to carry the appropriate AltStore identity. No new auth patch
+or successful end-to-end sign-in is claimed yet.
