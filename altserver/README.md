@@ -139,3 +139,52 @@ while diagnosing the response-format failure.
 **Not yet verified:** successful Apple ID authentication, trusted-device
 two-factor completion, and successful AltStore installation/refresh after sign-in.
 PR #21 remains open and unmerged pending diagnosis and validation.
+
+
+### Follow-up process and socket inspection — 27 December 2026
+
+A subsequent full socket/process snapshot found four AltServer diagnostic instances,
+not just the three seen in the earlier snapshot:
+
+| AltServer PID | TCP listener | Companion process |
+|---:|---:|---:|
+| 26657 | 41397 | `python3` PID 26701 |
+| 26825 | 33647 | `python3` PID 26869 |
+| 27159 | 55771 | `python3` PID 27204 |
+| 27207 | 56883 | `python3` PID 27250 |
+
+All four TCP listeners were bound to `0.0.0.0` on dynamically assigned ports.
+The process listing showed all four AltServer executables running from
+`~/Downloads/AltServer-x86_64`. The earlier PID 26954 was no longer present;
+PID 27207 was running in the current terminal. The socket-FD check found a
+socket descriptor for PIDs 26657 and 26825; the command's requested PID list
+did not include the two newer processes, so their descriptors were not checked
+by that loop.
+
+No listener appeared on the previously guessed ports 43983 or 40437. The
+snapshot does **not** identify what each dynamic listener handles, and it does
+not establish that any of them is the source of the response-parsing error.
+Do not assume these ports are Apple's GrandSlam endpoint or the Anisette API
+without tracing the actual requests.
+
+The UDP snapshot showed `netmuxd` listening on port 5353, alongside Avahi.
+The log directory contained:
+- `altserver-daemon.log` — 335,393 bytes, last modified 26 December 2026 23:18
+- `netmuxd.log` — 107,812 bytes, last modified 26 December 2026 23:36
+- `anisette-server.log` — 837 bytes, last modified 14 December 2026 11:20
+- `usbmuxd.log` — 7,000 bytes, last modified 14 December 2026 15:32
+
+These timestamps show that the listed service logs were not being updated
+during this 27 December snapshot. The absence of matching diagnostic lines in
+`~/.xsession-errors` therefore remains inconclusive: the current terminal
+instance writes stderr to its terminal, and the two newer processes were not
+included in the earlier log check.
+
+**Next diagnostic step:** capture only the four `[AUTH-DIAG]` marker lines
+from the terminal/session that actually performs the sign-in, and inspect the
+newer process descriptors as well. Before another sign-in, reduce the setup to
+one known AltServer instance so the request and its listener can be correlated.
+Do not kill processes or change listener configuration until the user confirms
+which instance is the one they are actively using. Continue to keep credentials,
+Anisette data, verification codes, device identifiers, and raw request/response
+bodies out of shared logs.
