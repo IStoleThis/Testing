@@ -1,0 +1,125 @@
+name: Build patched AltStore
+
+# Builds AltStore Classic with AltStore's current AltSign, plus the app name Apple has required at sign-in since
+# December 25, 2026 (without it: error -20970). The fix follows rileytestut/AltSign#68.
+# Install the result with `f` in main.py. Use an official AltStore again once one includes the fix.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rewrite]
+    paths: [.github/workflows/build-altstore.yml]
+
+permissions:
+  contents: read
+
+env:
+  ALTSTORE_COMMIT: 96adc5d8eac21b862b3f4d773e56e58f0a7e86e6
+  ALTSIGN_COMMIT: c1619b50afcca49213ea57e62755e2fa2688a1e4
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - name: Fetch AltStore and AltSign
+        run: |
+          git clone -q https://github.com/altstoreio/AltStore
+          cd AltStore
+          git checkout -q "$ALTSTORE_COMMIT"
+          git submodule update -q --init --recursive
+          git -C Dependencies/AltSign fetch -q origin "$ALTSIGN_COMMIT"
+          git -C Dependencies/AltSign checkout -q "$ALTSIGN_COMMIT"
+          git -C Dependencies/AltSign submodule update -q --init --recursive
+
+      - name: Name the app in Apple sign-in requests
+        run: |
+          python3 - <<'EOF'
+          import pathlib, re
+          path = pathlib.Path("AltStore/Dependencies/AltSign/AltSign/Sources/ALTAppleAPI+Authentication.swift")
+          source = path.read_text()
+
+          def add_after(line, new_lines, expected, limit=0):
+              global source
+              pattern = re.compile(r"^([ \t]*)" + re.escape(line) + r"\n", re.M)
+              found = len(pattern.findall(source))
+              assert found == expected, f"expected {expected} of {line!r}, found {found}"
+              source = pattern.sub(lambda m: m[0] + "".join(m[1] + new + "\n" for new in new_lines), source, count=limit)
+
+          add_after('"bootstrap": "true",', ['"capp": "Xcode",'], 1)
+          add_after('"X-Apple-App-Info": "com.apple.gs.xcode.auth",', ['"X-Apple-Client-App-Name": "Xcode",'], 2)
+          add_after('"X-Apple-Client-App-Name": "Xcode",', ['"X-Apple-I-Client-Bundle-Id": "com.apple.dt.Xcode",'], 2, limit=1)
+          path.write_text(source)
+          EOF
+          git -C AltStore/Dependencies/AltSign diff
+
+      - name: Get the current official AltStore
+        run: |
+          url=$(curl -sSfL https://cdn.altstore.io/file/altstore/apps.json | python3 -c 'import json, sys
+          apps = json.load(sys.stdin)["apps"]
+          print(next(a for a in apps if a["bundleIdentifier"] == "com.rileytestut.AltStore")["versions"][0]["downloadURL"])')
+          curl -sSfL -o official.ipa "$url"
+          unzip -q official.ipa -d official
+          plist=official/Payload/AltStore.app/Info.plist
+          echo "VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' $plist)" >> "$GITHUB_ENV"
+          echo "BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' $plist)" >> "$GITHUB_ENV"
+
+      - name: Build
+        working-directory: AltStore
+        run: |
+          # Same version number as the official app, so AltStore doesn't offer to replace this build with it
+          sed -i '' -e "s/MARKETING_VERSION = 2\.3\.1;/MARKETING_VERSION = $VERSION;/" \
+            -e "s/CURRENT_PROJECT_VERSION = 69;/CURRENT_PROJECT_VERSION = $BUILD;/" AltStore.xcodeproj/project.pbxproj
+          /usr/libexec/PlistBuddy -c "Set :ALTVersion $VERSION" AltStore/Info.plist
+
+          # Xcode 27's linker rejects the prebuilt libcurl.a (unaligned members), so repack its arm64 slice
+          mkdir -p ../curl/objects
+          lipo -thin arm64 Dependencies/libcurl/libcurl.a -output ../curl/arm64.a
+          (cd ../curl/objects && ar -x ../arm64.a)
+          xcrun libtool -static -o Dependencies/libcurl/libcurl.a ../curl/objects/*.o
+
+          xcodebuild -workspace AltStore.xcworkspace -scheme AltStore -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath ../dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET=17.4 build > ../build.log 2>&1 \
+            || { grep -E "error:" ../build.log | sort -u | head -30; exit 1; }
+
+      - name: Sign, check and package
+        run: |
+          app=dd/Build/Products/Release-iphoneos/AltStore.app
+          official=official/Payload/AltStore.app
+
+          # An older database layout than the official app's could break AltStore on the phone, so stop here
+          model() {
+            plist=$(find "$1" -path '*/AltStore.momd/VersionInfo.plist' | head -1)
+            /usr/libexec/PlistBuddy -c 'Print NSManagedObjectModel_CurrentVersionName' "$plist"
+          }
+          ours=$(model "$app"); theirs=$(model "$official")
+          echo "Database: built '$ours', official '$theirs'"
+          test "$ours" = "$theirs"
+
+          grep -rqa "X-Apple-Client-App-Name" "$app"
+
+          # The same entitlements as the official app. AltServer replaces this placeholder signature with yours
+          codesign -d --entitlements - --xml "$official" > app.ent
+          codesign -d --entitlements - --xml "$official/PlugIns/AltWidgetExtension.appex" > widget.ent
+          for framework in "$app"/Frameworks/*; do codesign -f -s - "$framework"; done
+          codesign -f -s - --entitlements widget.ent "$app/PlugIns/AltWidgetExtension.appex"
+          codesign -f -s - --entitlements app.ent "$app"
+          codesign --verify --deep --strict "$app"
+
+          mkdir -p ipa/Payload
+          cp -R "$app" ipa/Payload/
+          (cd ipa && zip -qry ../AltStore-patched.ipa Payload)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AltStore-patched
+          path: AltStore-patched.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
