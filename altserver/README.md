@@ -210,3 +210,25 @@ environment as fully clean.
 **Next step:** inspect remaining relevant Python processes and TCP listeners.
 Do not terminate an unfamiliar Python process until its command line and parent
 relationship are identified.
+
+
+### Companion-process and listener verification — 27 December 2026
+
+The follow-up check after cleanup found only one AltServer-related Python
+process: PID 27250, whose parent is the retained AltServer PID 27207 and whose
+TTY is also `pts/0`. Its command registers the Bonjour service
+`_altserver._tcp` through `DNSServiceRegister` and waits; it is the active
+instance's service-advertising helper, not one of the orphaned helpers from the
+stopped instances. Leave it running with PID 27207.
+
+The TCP listener snapshot now shows only one AltServer-related listener:
+`0.0.0.0:56883`, shared by AltServer PID 27207 and its helper PID 27250.
+Other listeners shown are the system DNS resolver and CUPS. The remaining
+Python processes are the unrelated Blueman and system-config-printer desktop
+applets.
+
+**Cleanup status:** one AltServer process and its associated Bonjour helper
+remain; the three duplicate AltServer instances and their associated Python
+helpers are no longer present in the process/socket snapshot. This is a clean
+single-instance baseline for the next diagnostic attempt. The dynamic port
+56883 is the current listener, not a fixed port to hard-code.
