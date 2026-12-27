@@ -22,6 +22,10 @@ git submodule update --init --recursive --jobs 4
 # ldid from AltServer-Windows 1.7.4, byte for byte
 cd upstream_repo
 git fetch -q --depth 1 https://github.com/rileytestut/AltServer-Windows "$ALTSERVER_WINDOWS_COMMIT"
+# The submodule is pinned by AltServer-Linux to an older upstream commit. Check out
+# the explicitly configured AltServer-Windows revision before applying patches;
+# otherwise the patches target a different source tree than versions.env declares.
+git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
 git show FETCH_HEAD:ldid/ldid.cpp > ldid/ldid.cpp
 git show FETCH_HEAD:ldid/ldid.hpp > ldid/ldid.hpp
 echo "$LDID_CPP_SHA256  ldid/ldid.cpp" | sha256sum -c --quiet
