@@ -2,7 +2,7 @@ name: Build patched AltStore
 
 # Builds AltStore Classic with AltStore's current AltSign, plus the app name Apple has required at sign-in since
 # December 25, 2026 (without it: error -20970). The fix follows rileytestut/AltSign#68.
-# Install the result with `f` in main.py. Use an official AltStore again once one includes the fix.
+# The `i` option downloads the latest successful build from the stable `altstore-patched` release; `f` remains for other IPAs.
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ on:
     paths: [.github/workflows/build-altstore.yml]
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   ALTSTORE_COMMIT: 96adc5d8eac21b862b3f4d773e56e58f0a7e86e6
@@ -136,6 +136,28 @@ jobs:
         with:
           name: AltStore-patched
           path: AltStore-patched.ipa
+
+
+      # Only publish builds from the protected main development branch, never PR validation builds.
+      - name: Publish latest patched AltStore
+        if: github.event_name == 'push' && github.ref == 'refs/heads/rewrite'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: altstore-patched
+          name: Patched AltStore (latest successful build)
+          target_commitish: ${{ github.sha }}
+          body: |
+            Latest successfully built AltStore with the Apple GrandSlam client identity fix.
+
+            Source commit: ${{ github.sha }}
+            Build run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            The release asset is replaced only after the build and packaging checks pass.
+          files: AltStore-patched.ipa
+          overwrite_files: true
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
 
       - uses: actions/upload-artifact@v4
         if: failure()
