@@ -19,12 +19,11 @@ git fetch -q --depth 1 https://github.com/NyaMisty/AltServer-Linux "$ALTSERVER_L
 git -c advice.detachedHead=false checkout -q FETCH_HEAD
 git submodule update --init --recursive --jobs 4
 
-# ldid from AltServer-Windows 1.7.4, byte for byte
+# Keep the AltServer-Windows source revision pinned by AltServer-Linux (1.5.0).
+# Import only the ldid implementation from AltServer-Windows 1.7.4; the patch series
+# below is authored against the pinned 1.5.0 source tree.
 cd upstream_repo
 git fetch -q --depth 1 https://github.com/rileytestut/AltServer-Windows "$ALTSERVER_WINDOWS_COMMIT"
-# The submodule is pinned by AltServer-Linux to an older upstream commit. Check out
-# the explicitly configured AltServer-Windows revision before applying patches;
-# otherwise the patches target a different source tree than versions.env declares.
 git show FETCH_HEAD:ldid/ldid.cpp > ldid/ldid.cpp
 git show FETCH_HEAD:ldid/ldid.hpp > ldid/ldid.hpp
 
