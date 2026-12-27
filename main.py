@@ -48,7 +48,7 @@ SCRIPT_BRANCH = "rewrite"
 # requests that work with Apple in December 2026 (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
 # RELEASE_TAG in altserver/versions.env. Architectures without a patched build still get v0.0.5.
 ALTSERVER_REPO = "IStoleThis/Testing"
-ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r6"
+ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r7"
 PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # NETMUXD
