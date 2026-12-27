@@ -99,6 +99,7 @@ jobs:
 
           xcodebuild -workspace AltStore.xcworkspace -scheme AltStore -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' -derivedDataPath ../dd \
+            OTHER_CFLAGS="-Wno-error=implicit-int-conversion-on-negation" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             IPHONEOS_DEPLOYMENT_TARGET=17.4 build > ../build.log 2>&1 \
             || { grep -E "error:" ../build.log | sort -u | head -30; exit 1; }
