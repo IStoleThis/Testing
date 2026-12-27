@@ -6,7 +6,7 @@ This project previously encountered Apple account sign-in failures while using A
 
 The corrective change supplies the Xcode client identity consistently across the relevant authentication request headers. It was merged in [PR #23](https://github.com/IStoleThis/Testing/pull/23).
 
-The patched IPA was built by the repository's GitHub Actions workflow. The user verified that it updated the existing AltStore installation, allowed Apple sign-in, and successfully installed an app. This confirmed that the original `-20970` failure was resolved for that tested setup.
+The patched IPA was built by the repository's GitHub Actions workflow. Device-level validation confirmed that the patched IPA updated an existing AltStore installation, allowed Apple sign-in, and completed an app sideload. This confirmed that the original `-20970` failure was resolved for the tested setup.
 
 ## What changed
 
