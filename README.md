@@ -47,7 +47,7 @@ separate requirements (see Anisette data below).
 
 You only need the `curl` command once. Each time it starts, `main.py` checks this repository for a newer version of itself, installs it and restarts (the previous version is kept as `main.py.old`). It skips this when run from a git clone, where `git pull` updates it, or when `ALTSERVER_SCRIPT_NO_UPDATE=1` is set, for example while you edit `main.py`. Newer versions of AltServer, AltStore and netmuxd are also downloaded at start, before anything runs. The `u` option installs every update without asking and restarts the script when it needs to.
 
-`i` installs AltStore. With one phone connected it installs to that phone right away; with several it asks which one. `f` asks for the path of an `.ipa` file and installs that instead.
+`i` downloads the latest successfully published patched AltStore IPA and installs it. With one phone connected it installs to that phone right away; with several it asks which one. `f` asks for the path of an `.ipa` file and installs that instead.
 
 **Remote AltServer (AltStore 2.3)**
 
