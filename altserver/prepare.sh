@@ -28,6 +28,23 @@ git fetch -q --depth 1 https://github.com/rileytestut/AltServer-Windows "$ALTSER
 git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD
 git show FETCH_HEAD:ldid/ldid.cpp > ldid/ldid.cpp
 git show FETCH_HEAD:ldid/ldid.hpp > ldid/ldid.hpp
+
+# Apply the Linux path separator adjustment directly instead of relying on a
+# fragile line-number/context patch (the upstream file has mixed line endings).
+python3 - <<'PY'
+from pathlib import Path
+
+source = Path("AltSign/Signer.cpp")
+text = source.read_text()
+old = r'ldid::DiskFolder appBundle(app.path() + "\\");'
+new = 'ldid::DiskFolder appBundle(app.path() + "/");'
+count = text.count(old)
+if count != 1:
+    raise SystemExit(
+        f"Expected exactly one Windows app-bundle path in {source}, found {count}"
+    )
+source.write_text(text.replace(old, new))
+PY
 echo "$LDID_CPP_SHA256  ldid/ldid.cpp" | sha256sum -c --quiet
 echo "$LDID_HPP_SHA256  ldid/ldid.hpp" | sha256sum -c --quiet
 
