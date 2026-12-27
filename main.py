@@ -26,6 +26,7 @@ import http.server
 import urllib.parse
 import requests.certs
 import ipaddress
+import zipfile
 
 
 # Developer settings
@@ -40,6 +41,11 @@ HTTP_TIMEOUT = 30
 # If you fork this repository, point this at your fork, otherwise main.py is replaced with this one's.
 SCRIPT_REPO = "IStoleThis/Testing"
 SCRIPT_BRANCH = "rewrite"
+
+# Latest successfully built AltStore with the Apple GrandSlam client identity fix.
+ALTSTORE_PATCHED_REPO = SCRIPT_REPO
+ALTSTORE_PATCHED_RELEASE_TAG = "altstore-patched"
+ALTSTORE_PATCHED_ASSET = "AltStore-patched.ipa"
 
 # AltServer
 # NyaMisty's AltServer-Linux v0.0.5 is built on AltServer-Windows 1.5.0 (2022): apps it signs crash on launch on
@@ -206,6 +212,7 @@ ALTSERVER_PATH = os.path.join(RESOURCE_DIRECTORY, "AltServer")
 Altserver_URL = ""
 
 ALTSTORE_PATH = os.path.join(RESOURCE_DIRECTORY, "AltStore.ipa")
+PATCHED_ALTSTORE_PATH = os.path.join(RESOURCE_DIRECTORY, ALTSTORE_PATCHED_ASSET)
 AltStore_URL = ""
 
 NETMUXD_PATH = os.path.join(RESOURCE_DIRECTORY, "netmuxd")
@@ -371,6 +378,49 @@ def DownloadResource(url, path):
     finally:
         if os.path.exists(temporary):
             os.remove(temporary)
+
+
+def DownloadPatchedAltStore() -> str:
+    """Download and validate the latest successfully published patched AltStore release."""
+    os.makedirs(RESOURCE_DIRECTORY, exist_ok=True)
+    release_url = (f"https://api.github.com/repos/{ALTSTORE_PATCHED_REPO}/releases/tags/"
+                   f"{ALTSTORE_PATCHED_RELEASE_TAG}")
+    response = requests.get(release_url, headers=headers if CUSTOM_HEADERS_ENABLED else None,
+                            timeout=HTTP_TIMEOUT)
+    response.raise_for_status()
+    release = response.json()
+    asset = next((item for item in release.get("assets", [])
+                  if item.get("name") == ALTSTORE_PATCHED_ASSET and item.get("state") == "uploaded"), None)
+    if asset is None or not asset.get("browser_download_url"):
+        raise RuntimeError(f"The {ALTSTORE_PATCHED_RELEASE_TAG} release has no uploaded {ALTSTORE_PATCHED_ASSET}")
+
+    download = requests.get(asset["browser_download_url"], timeout=120)
+    download.raise_for_status()
+    data = download.content
+    digest = asset.get("digest", "")
+    if digest.startswith("sha256:") and hashlib.sha256(data).hexdigest() != digest.split(":", 1)[1]:
+        raise ValueError("The patched AltStore download failed its GitHub SHA-256 check")
+    if not zipfile.is_zipfile(io.BytesIO(data)):
+        raise ValueError("The patched AltStore download is not a valid IPA archive")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            info = plistlib.loads(archive.read("Payload/AltStore.app/Info.plist"))
+    except (KeyError, zipfile.BadZipFile, plistlib.InvalidFileException) as error:
+        raise ValueError("The patched AltStore IPA is missing a valid app Info.plist") from error
+    if info.get("CFBundleIdentifier") != ALTSTORE_BUNDLE_ID:
+        raise ValueError("The downloaded IPA is not the official AltStore app")
+
+    temporary = PATCHED_ALTSTORE_PATH + ".part"
+    try:
+        with open(temporary, "wb") as output:
+            output.write(data)
+        os.replace(temporary, PATCHED_ALTSTORE_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+    print(f"Downloaded patched AltStore {info.get('CFBundleShortVersionString', '')} "
+          f"({len(data):,} bytes)")
+    return PATCHED_ALTSTORE_PATH
 
 
 def CheckResource():
@@ -2050,7 +2100,7 @@ class InstallationManager:
             print("Could not read the device's iOS version, skipping compatibility checks")
             return True
         print(f"{device.name} is running iOS {version_text}")
-        if self.filePath == ALTSTORE_PATH and Latest_AltStore_MinOS and version < ParseVersion(Latest_AltStore_MinOS):
+        if self.filePath in (ALTSTORE_PATH, PATCHED_ALTSTORE_PATH) and Latest_AltStore_MinOS and version < ParseVersion(Latest_AltStore_MinOS):
             print(f"AltStore {Latest_AltStore_Version} requires iOS {Latest_AltStore_MinOS} or later")
             return getAnswer("Install anyway ? (y/n) : ").lower() == 'y'
         if UsesPatchedAltServer():
@@ -2136,7 +2186,11 @@ def main():
                 if installaion_manager.filePath == None:
                     continue
             else:
-                installaion_manager.filePath = ALTSTORE_PATH
+                try:
+                    installaion_manager.filePath = DownloadPatchedAltStore()
+                except (requests.RequestException, RuntimeError, ValueError, KeyError) as error:
+                    print(f"Could not download the latest patched AltStore: {error}")
+                    continue
             devices = device_manager.getDevices()
             if len(devices) == 0:
                 continue
