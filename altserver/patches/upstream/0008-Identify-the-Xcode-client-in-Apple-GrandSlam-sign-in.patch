@@ -23,7 +23,7 @@ diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authenticati
 +			{L"X-Apple-Client-App-Name", L"Xcode"},
  
  			{L"X-Apple-Identity-Token", encodedIdentityToken},
-@@ -1180,4 +1180,6 @@
+@@ -1180,5 +1180,7 @@
  		{L"Content-Type", L"text/x-xml-plist"},
  		{L"X-Mme-Client-Info", WideStringFromString(anisetteData->deviceDescription())},
  		{L"Accept", L"*/*"},
