@@ -554,12 +554,13 @@ not in Bonjour, netmuxd, or another Linux AltServer patch. The existing
 Linux patch remains relevant for sign-ins that actually traverse the Linux
 AltServer, but it is not a fix for the iPhone app's own Settings sign-in.
 
-**Implementation decision:** do not add another server-only patch and do not
-modify the AltStore submodule in this repository. The next useful code change
-is to track the upstream AltSign PR #68 or prepare an equivalent patch against
-the AltSign source, then validate that it builds and passes Apple's first
-GrandSlam check. If Apple then returns `-29004`, investigate anisette
-identity provisioning and retry behavior as a separate second-stage issue.
+**Implementation decision:** do not add another server-only patch.
+The repository's dedicated patched-AltStore workflow now applies the four
+client-identity additions against a pinned AltSign source and builds a separate
+AltStore IPA. See "Building AltStore with the GrandSlam client-identity fix"
+below. A successful build still needs an on-device test; if Apple then returns
+`-29004`, investigate anisette identity provisioning as a separate
+second-stage issue.
 
 ### Building AltStore with the GrandSlam client-identity fix
 
