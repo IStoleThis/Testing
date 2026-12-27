@@ -65,7 +65,7 @@ for old_header, new_header in changes.items():
         raise SystemExit(f"Expected one {old_header!r} in MakeTwoFactorCodeRequest")
     block = block.replace(old_header, new_header)
 anchor = '{L"X-Xcode-Version", L"27.0 (27A5218g)"},'
-block = block.replace(anchor, anchor + '\\n\\t\\t{L"Connection", L"close"},')
+block = block.replace(anchor, anchor + chr(10) + chr(9) + chr(9) + '{L"Connection", L"close"},')
 auth.write_text(auth_text[:start] + block + auth_text[end:])
 PY
 echo "$LDID_CPP_SHA256  ldid/ldid.cpp" | sha256sum -c --quiet
