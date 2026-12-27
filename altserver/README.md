@@ -232,3 +232,20 @@ remain; the three duplicate AltServer instances and their associated Python
 helpers are no longer present in the process/socket snapshot. This is a clean
 single-instance baseline for the next diagnostic attempt. The dynamic port
 56883 is the current listener, not a fixed port to hard-code.
+
+
+### Stalled sign-in / live process inspection — 27 December 2026
+
+During a sign-in attempt, the user reported that AltStore remained on its thinking spinner and AltServer continued running, but no diagnostic output appeared in the AltServer terminal.
+
+The live process inspection for the retained instance (PID 27207) found:
+
+- Both stdout and stderr (/proc/27207/fd/1 and /proc/27207/fd/2) point to the active terminal, /dev/pts/0. Diagnostic output should therefore be visible in that terminal if the instrumented code path is reached and writes to stderr.
+- The process was in state Sl+, at 0.0% CPU, with wait channel hrtimer_nanosleep. This is consistent with an idle/sleeping process at the instant sampled; it does not prove a deadlock.
+- `ss -tnp | grep -E '27207|27250'` returned no established TCP connections involving either process at the time of inspection.
+- The process had descriptors 0–2 attached to the terminal, eventfd 3, epoll fd 4, listening socket fd 5 (socket inode 171802), and inotify fd 6. No additional socket descriptors were shown.
+- The previous listener snapshot identified the active listener as TCP port 56883, shared by AltServer PID 27207 and Bonjour helper PID 27250. The current command inspected established TCP connections, not listening sockets, so its empty result is not evidence that the listener disappeared.
+
+**Interpretation:** no [AUTH-DIAG] messages and no active TCP connection involving the AltServer process were observed during the reported spinner. This does not yet establish whether AltStore failed to discover/connect to AltServer, whether the request was handled by another component, or whether a request reached AltServer and stalled before the instrumented GrandSlam path. The spinner alone is not proof of an Apple-side authentication rejection.
+
+**Next step:** while the spinner is still visible, capture a narrowly scoped snapshot of all TCP connections and the listener, then inspect the terminal output immediately after one controlled attempt. Correlate the AltStore client connection with port 56883 and the AltServer diagnostic markers before changing authentication patches. Do not repeatedly retry sign-in, terminate the retained instance, or expose raw credentials, Anisette values, verification codes, device identifiers, or HTTP bodies.
