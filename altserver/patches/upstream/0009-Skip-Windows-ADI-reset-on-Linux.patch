@@ -13,7 +13,7 @@ ReprovisionDevice(). Keep the existing cleanup behavior for macOS builds.
 diff --git a/src/AnisetteDataManager.cpp b/src/AnisetteDataManager.cpp
 --- a/src/AnisetteDataManager.cpp
 +++ b/src/AnisetteDataManager.cpp
-@@ -196,6 +196,9 @@ bool AnisetteDataManager::ReprovisionDevice(std::function<void(void)> provision
+@@ -196,5 +196,8 @@
  bool AnisetteDataManager::ResetProvisioning()
  {
 +#if !SPOOF_MAC
@@ -22,9 +22,7 @@ diff --git a/src/AnisetteDataManager.cpp b/src/AnisetteDataManager.cpp
  	std::string adiDirectoryPath = "C:\\ProgramData\\Apple Computer\\iTunes\\adi";
  
  	// Remove existing AltServer .pb files so we can create new ones next time we provision this device.
-@@ -207,5 +210,6 @@ bool AnisetteDataManager::ResetProvisioning()
- 	}
- 
+@@ -207,4 +210,5 @@
  	return true;
 +#endif
  }
