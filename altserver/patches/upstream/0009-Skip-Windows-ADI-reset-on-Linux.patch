@@ -1,0 +1,30 @@
+Subject: [PATCH] Skip Windows ADI reset on non-macOS builds
+
+AltServer-Linux supplies anisette data through its configured anisette
+server. It does not use the Windows iTunes ADI directory. ReprovisionDevice()
+already skips the macOS-only provisioning path when SPOOF_MAC is disabled,
+but ResetProvisioning() unconditionally iterates the Windows path. On Linux
+this throws a filesystem_error for
+C:\\ProgramData\\Apple Computer\\iTunes\\adi.
+
+Make ResetProvisioning() a no-op on non-macOS builds, matching
+ReprovisionDevice(). Keep the existing cleanup behavior for macOS builds.
+---
+diff --git a/src/AnisetteDataManager.cpp b/src/AnisetteDataManager.cpp
+--- a/src/AnisetteDataManager.cpp
++++ b/src/AnisetteDataManager.cpp
+@@ -196,6 +196,9 @@ bool AnisetteDataManager::ReprovisionDevice(std::function<void(void)> provision
+ bool AnisetteDataManager::ResetProvisioning()
+ {
++#if !SPOOF_MAC
++	return true;
++#else
+ 	std::string adiDirectoryPath = "C:\\ProgramData\\Apple Computer\\iTunes\\adi";
+ 
+ 	// Remove existing AltServer .pb files so we can create new ones next time we provision this device.
+@@ -207,5 +210,6 @@ bool AnisetteDataManager::ResetProvisioning()
+ 	}
+ 
+ 	return true;
++#endif
+ }
