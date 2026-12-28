@@ -78,6 +78,12 @@ jobs:
           grep -q "Asked the anisette server for a new identity" AltServer-${{ matrix.arch }}
           grep -q "AltServer asked the anisette server for a new identity" AltServer-${{ matrix.arch }}
 
+      - name: Sign in against a stand-in Apple that refuses the first anisette identity
+        run: |
+          # -29004 first, a new identity from the anisette bridge, then the second sign-in (altserver/tests)
+          echo "127.0.0.1 gsa.apple.com" | sudo tee -a /etc/hosts
+          sudo python3 altserver/tests/stand_in_apple.py ./AltServer-${{ matrix.arch }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: AltServer-${{ matrix.arch }}
