@@ -22,7 +22,7 @@ diff --git a/src/AnisetteDataManager.cpp b/src/AnisetteDataManager.cpp
  	std::string adiDirectoryPath = "C:\\ProgramData\\Apple Computer\\iTunes\\adi";
  
  	// Remove existing AltServer .pb files so we can create new ones next time we provision this device.
-@@ -207,4 +210,5 @@
+@@ -207,2 +210,3 @@
  	return true;
 +#endif
  }
