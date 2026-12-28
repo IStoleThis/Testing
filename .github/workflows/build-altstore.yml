@@ -138,7 +138,9 @@ jobs:
           test "$ours" = "$theirs"
 
           grep -rqa "X-Apple-Client-App-Name" "$app"
-          grep -rqa "C02000000000" "$app"
+          # Swift keeps strings of up to 15 bytes inside the code, so the serial itself can't be found in the app
+          grep -q 'request.setValue("C02000000000", forHTTPHeaderField: "X-Apple-I-SRL-NO")' \
+            AltStore/AltStore/Operations/FetchAnisetteDataOperation.swift
 
           # The same entitlements as the official app. AltServer replaces this placeholder signature with yours
           codesign -d --entitlements - --xml "$official" > app.ent
