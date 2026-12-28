@@ -1,7 +1,8 @@
 name: Build patched AltStore
 
 # Builds AltStore Classic with AltStore's current AltSign, plus the app name Apple has required at sign-in since
-# December 25, 2026 (without it: error -20970). The fix follows rileytestut/AltSign#68.
+# December 25, 2026 (without it: error -20970). The fix follows rileytestut/AltSign#68. Remote AltServer's own anisette
+# identities are also set up with the serial number Apple accepts (without it most are refused with -29004).
 # The `i` option downloads the latest successful build from the stable `altstore-patched` release; `f` remains for other IPAs.
 
 on:
@@ -72,6 +73,24 @@ jobs:
           EOF
           git -C AltStore/Dependencies/AltSign diff
 
+      - name: Set up new anisette identities with the serial number Apple accepts
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+          path = pathlib.Path("AltStore/AltStore/Operations/FetchAnisetteDataOperation.swift")
+          source = path.read_text()
+          # makeAnisetteRequest builds the three set-up requests (lookup, start and finish provisioning) of a Remote
+          # AltServer anisette identity. Since 22 December 2026 Apple refuses most identities set up without a serial
+          # number at sign-in (-29004, "possible environment mismatch"); on 26 December it accepted 43 of 43 set up with
+          # this one (second-light/Sidelight 1.4.3). main.py sends the same. Sign-ins still send "0".
+          line = '        request.setValue(identity.deviceID, forHTTPHeaderField: "X-Mme-Device-Id")\n'
+          found = source.count(line)
+          assert found == 1, f"expected 1 X-Mme-Device-Id line in makeAnisetteRequest, found {found}"
+          source = source.replace(line, line + '        request.setValue("C02000000000", forHTTPHeaderField: "X-Apple-I-SRL-NO")\n')
+          path.write_text(source)
+          EOF
+          git -C AltStore diff
+
       - name: Get the current official AltStore
         run: |
           url=$(curl -sSfL https://cdn.altstore.io/file/altstore/apps.json | python3 -c 'import json, sys
@@ -119,6 +138,9 @@ jobs:
           test "$ours" = "$theirs"
 
           grep -rqa "X-Apple-Client-App-Name" "$app"
+          # Swift keeps strings of up to 15 bytes inside the code, so the serial itself can't be found in the app
+          grep -q 'request.setValue("C02000000000", forHTTPHeaderField: "X-Apple-I-SRL-NO")' \
+            AltStore/AltStore/Operations/FetchAnisetteDataOperation.swift
 
           # The same entitlements as the official app. AltServer replaces this placeholder signature with yours
           codesign -d --entitlements - --xml "$official" > app.ent

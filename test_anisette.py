@@ -258,6 +258,52 @@ class AnisetteV3Tests(unittest.TestCase):
     def identifier(self, server):
         return json.loads(Path(self.state_path).read_text())[server.url]["identifier"]
 
+    def serials(self):
+        """The serial number each of Apple's set-up requests carried (None: no X-Apple-I-SRL-NO header)."""
+        return [call[2].get("X-Apple-I-SRL-NO") for call in self.apple.calls]
+
+    def test_set_up_sends_the_serial_apple_accepts_and_sign_in_sends_zero(self):
+        server = self.server()
+        answer = main.AnisetteV3([server.url], self.state_path).anisette()
+        # Lookup, start and finish of the machine provisioning, as Sidelight 1.4.3 sends them
+        self.assertEqual(self.serials(), ["C02000000000"] * 3)
+        self.assertEqual(answer["X-Apple-I-SRL-NO"], "0")
+        self.assertEqual(json.loads(Path(self.state_path).read_text())[server.url]["serial"], "C02000000000")
+
+    def test_identity_apple_refused_is_replaced_with_a_new_one(self):
+        server = self.server()
+        provider = main.AnisetteV3([server.url], self.state_path)
+        provider.anisette()
+        refused = self.identifier(server)
+        answer = provider.reset()
+        self.assertEqual(server.sessions, 2)
+        self.assertNotEqual(self.identifier(server), refused)
+        self.assertNotIn(refused, server.header_requests[-1]["identifier"])
+        self.assertEqual(answer["X-Mme-Device-Id"],
+                         str(uuid.UUID(bytes=base64.b64decode(self.identifier(server)))))
+        self.assertEqual(self.serials(), ["C02000000000"] * 6)
+        self.assertIn("Apple refused this computer's anisette identity", self.output.getvalue())
+        # The new identity is kept for the next run
+        self.assertEqual(main.AnisetteV3([server.url], self.state_path).anisette()["X-Mme-Device-Id"],
+                         answer["X-Mme-Device-Id"])
+        self.assertEqual(server.sessions, 2)
+
+    def test_after_two_refused_identities_new_ones_are_set_up_without_the_serial(self):
+        server = self.server()
+        provider = main.AnisetteV3([server.url], self.state_path)
+        provider.anisette()
+        provider.reset()
+        provider.reset()
+        self.assertEqual(server.sessions, 3)
+        self.assertEqual(self.serials(), ["C02000000000"] * 6 + [None] * 3)
+        self.assertEqual(json.loads(Path(self.state_path).read_text())[server.url]["serial"], "")
+
+    def test_reset_before_any_anisette_data_sets_up_an_identity(self):
+        server = self.server()
+        answer = main.AnisetteV3([server.url], self.state_path).reset()
+        self.assertEqual(server.sessions, 1)
+        self.assertTrue(answer["X-Apple-I-MD"].startswith("otp"))
+
     def test_identity_the_server_forgot_is_replaced(self):
         server = self.server()
         main.AnisetteV3([server.url], self.state_path).anisette()
@@ -436,6 +482,20 @@ class AnisetteBridgeTests(unittest.TestCase):
         # AltServer asks for a resync with ?sim= (URL encoded)
         requests.get(bridge.url + "/?sim=c2lt%2BZGF0YQ%3D%3D", timeout=5)
         provider.anisette.assert_called_with(sim="c2lt+ZGF0YQ==")
+
+    def test_altserver_asks_for_a_new_identity_after_apple_refused_one(self):
+        provider = Mock(reset=Mock(return_value={"X-Apple-I-MD": "new-otp"}))
+        response = requests.get(self.bridge(provider).url + "/?reset=1", timeout=5)
+        self.assertEqual((response.status_code, response.json()), (200, {"X-Apple-I-MD": "new-otp"}))
+        provider.reset.assert_called_once_with()
+        provider.anisette.assert_not_called()
+
+    def test_a_new_identity_that_cannot_be_set_up_is_reported(self):
+        provider = Mock(reset=Mock(side_effect=main.AnisetteError("no anisette server worked (x : down)")))
+        bridge = self.bridge(provider)
+        self.assertEqual(requests.get(bridge.url + "/?reset=1", timeout=5).status_code, 502)
+        bridge.reset()
+        self.assertIn("Could not set up a new anisette identity : no anisette server worked", self.output.getvalue())
 
     def test_failure_is_shown_in_the_terminal(self):
         provider = Mock(anisette=Mock(side_effect=main.AnisetteError("no anisette server worked (x : down)")))

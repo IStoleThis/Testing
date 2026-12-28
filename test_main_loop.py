@@ -25,6 +25,7 @@ class MainLoopTests(unittest.TestCase):
                              start=Mock(side_effect=lambda: self.events.append("start loopback")),
                              kill=Mock(side_effect=lambda: self.events.append("kill loopback")))
         self.installer_runs = []
+        self.anisette = Mock()
         self.wifi_sync = Mock(return_value={"UDID1": "on"})
         output = io.StringIO()
         with ExitStack() as stack:
@@ -36,7 +37,7 @@ class MainLoopTests(unittest.TestCase):
                 "CheckUpdate": Mock(return_value=update_available),
                 "DownloadUpdates": Mock(side_effect=lambda: self.events.append("download") or False),
                 "getSUDO": Mock(),
-                "AnisetteBridge": Mock(),
+                "AnisetteBridge": Mock(return_value=self.anisette),
                 "AnisetteV3": Mock(),
                 "AnisetteV3Servers": Mock(),
                 "Netmuxd": Mock(side_effect=lambda: self.events.append("start netmuxd") or Mock()),
@@ -85,6 +86,11 @@ class MainLoopTests(unittest.TestCase):
     def test_v_sets_up_the_wireguard_loopback(self):
         self.run_main(["v", "e"])
         self.loopback.setUp.assert_called_once_with()
+
+    def test_a_sets_up_new_anisette_data(self):
+        output = self.run_main(["a", "e"])
+        self.anisette.reset.assert_called_once_with()
+        self.assertNotIn("Invalid option", output)
 
     def test_a_set_up_loopback_runs_while_the_script_does(self):
         self.run_main(["e"], loopback_set_up=True)

@@ -54,7 +54,7 @@ ALTSTORE_PATCHED_ASSET = "AltStore-patched.ipa"
 # requests that work with Apple in December 2026 (see the altserver folder) and publishes it as a release. Keep ALTSERVER_RELEASE equal to
 # RELEASE_TAG in altserver/versions.env. Architectures without a patched build still get v0.0.5.
 ALTSERVER_REPO = "IStoleThis/Testing"
-ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r7"
+ALTSERVER_RELEASE = "altserver-ldid-1.7.4-r8"
 PATCHED_ALTSERVER_ARCHS = ("x86_64", "aarch64")
 
 # NETMUXD
@@ -110,6 +110,16 @@ ANISETTE_TIMEOUT = (8, 20)
 # 21 December. Servers reporting a Mac Apple accepts are left as they are.
 ANISETTE_MODERN_CLIENT_INFO = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 ANISETTE_MODERN_USER_AGENT = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+# The serial number a new identity's set-up sends to Apple (lookup and machine provisioning). Since 22 December 2026
+# Apple has refused more and more new identities at sign-in with -29004 ("possible environment mismatch"), about 19 of
+# 20 by the 25th. The answer belongs to the identity, so a refused one is refused at every sign-in. On 26 December it
+# accepted 43 of 43 identities set up with this serial and 0 of 26 without (second-light/Sidelight 1.4.3,
+# docs/apple-changes.md; iloader and isideload send it too). It is nobody's Mac: the fourth character of a real
+# 12-character serial is a letter. Sign-ins still send "0" (X-Apple-I-SRL-NO in AnisetteV3.anisetteFrom).
+ANISETTE_SET_UP_SERIAL = "C02000000000"
+# After this many identities Apple refused, new ones are set up without the serial, in case Apple stops taking it
+# (Sidelight's REFUSED_WITH_SERIAL; the first may be one set up before the serial was sent)
+ANISETTE_REFUSED_WITH_SERIAL = 2
 # gsa.apple.com's certificate is issued under Apple Root CA, which the usual CA bundles don't include. Requests to
 # Apple's provisioning service are verified against the usual bundle plus this certificate
 # (SHA-256 B0:B1:73:0E:CB:C7:FF:45:05:14:2C:49:F1:29:5E:6E:DA:6B:CA:ED:7E:2C:68:C5:BE:91:B5:A1:10:01:F0:24).
@@ -887,9 +897,11 @@ class AnisetteV3:
     def __init__(self, servers, state_path):
         self.servers = list(servers)
         self.state_path = state_path
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.client_info = {}
         self.server = None
+        # Identities Apple refused since the script started (see reset)
+        self.refused = 0
 
     def loadState(self) -> dict:
         try:
@@ -902,6 +914,9 @@ class AnisetteV3:
     def saveIdentity(self, server, identity):
         state = self.loadState()
         state[server] = identity
+        self.saveState(state)
+
+    def saveState(self, state):
         os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
         temporary = self.state_path + ".part"
         with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as output:
@@ -977,8 +992,8 @@ class AnisetteV3:
         return result
 
     @staticmethod
-    def appleHeaders(info, identifier: bytes) -> dict:
-        return {
+    def appleHeaders(info, identifier: bytes, serial=None) -> dict:
+        headers = {
             "X-Mme-Client-Info": info["client_info"],
             "User-Agent": info["user_agent"],
             "Content-Type": "text/x-xml-plist",
@@ -988,6 +1003,9 @@ class AnisetteV3:
             "X-Apple-I-TimeZone": "UTC",
             "X-Apple-Locale": "en_US",
         }
+        if serial is not None:
+            headers["X-Apple-I-SRL-NO"] = serial
+        return headers
 
     @staticmethod
     def applePlist(method, url, headers, body=None) -> dict:
@@ -1008,9 +1026,12 @@ class AnisetteV3:
             raise AnisetteError(f"Apple's provisioning service refused : {status.get('em', '')} ({status.get('ec', answer)})")
         return [response[key] for key in keys]
 
-    def provision(self, server, info, identity):
+    def provision(self, server, info, identity, serial=ANISETTE_SET_UP_SERIAL):
+        """Sets up identity with server: Apple's machine provisioning, relayed by the server. serial (None for none)
+        is the serial number sent to Apple in each step, see ANISETTE_SET_UP_SERIAL."""
         identifier = base64.b64decode(identity["identifier"])
-        bag = self.applePlist("GET", "https://gsa.apple.com/grandslam/GsService2/lookup", self.appleHeaders(info, identifier))
+        bag = self.applePlist("GET", "https://gsa.apple.com/grandslam/GsService2/lookup",
+                              self.appleHeaders(info, identifier, serial))
         try:
             start_url, finish_url = bag["urls"]["midStartProvisioning"], bag["urls"]["midFinishProvisioning"]
         except (KeyError, TypeError) as error:
@@ -1030,17 +1051,18 @@ class AnisetteV3:
                 if result == "GiveIdentifier":
                     websocket.sendText(json.dumps({"identifier": identity["identifier"]}))
                 elif result == "GiveStartProvisioningData":
-                    answer = self.applePlist("POST", start_url, self.appleHeaders(info, identifier),
+                    answer = self.applePlist("POST", start_url, self.appleHeaders(info, identifier, serial),
                                              plistlib.dumps({"Header": {}, "Request": {}}))
                     spim, = self.appleResponse(answer, "spim")
                     websocket.sendText(json.dumps({"spim": spim}))
                 elif result == "GiveEndProvisioningData":
-                    answer = self.applePlist("POST", finish_url, self.appleHeaders(info, identifier),
+                    answer = self.applePlist("POST", finish_url, self.appleHeaders(info, identifier, serial),
                                              plistlib.dumps({"Header": {}, "Request": {"cpim": message["cpim"]}}))
                     ptm, tk = self.appleResponse(answer, "ptm", "tk")
                     websocket.sendText(json.dumps({"ptm": ptm, "tk": tk}))
                 elif result == "ProvisioningSuccess":
                     identity["adi_pb"] = message["adi_pb"]
+                    identity["serial"] = serial or ""
                     return
                 else:
                     raise AnisetteError(f"provisioning failed : {message.get('message') or result}")
@@ -1074,7 +1096,8 @@ class AnisetteV3:
                 identity = self.newIdentity(info["client_info"])
         if headers is None:
             print(f"Setting up anisette data with {server} as {info['client_info']} (only needed once) ...")
-            self.provision(server, info, identity)
+            serial = ANISETTE_SET_UP_SERIAL if self.refused < ANISETTE_REFUSED_WITH_SERIAL else None
+            self.provision(server, info, identity, serial)
             self.saveIdentity(server, identity)
             headers = self.oneTimePassword(server, identity)
         identifier = base64.b64decode(identity["identifier"])
@@ -1115,6 +1138,22 @@ class AnisetteV3:
                 return data
             raise AnisetteError("no anisette server worked (" + " ; ".join(errors) + ")")
 
+    def reset(self) -> dict:
+        """Apple refused the machine identity of the anisette data in use, e.g. with GrandSlam's -29004 ("possible
+        environment mismatch"): drop it, set up a new one with the same server and return anisette data from it.
+        AltServer asks for this (GET /?reset=1) before signing in again; the a option does it by hand."""
+        with self.lock:
+            self.refused += 1
+            server = self.server
+            if server is not None:
+                state = self.loadState()
+                if state.pop(server, None) is not None:
+                    self.saveState(state)
+                print(f"\nApple refused this computer's anisette identity from {server}, setting up a new one ...")
+            data = self.anisette()
+            print(f"New anisette identity ready, from {self.server}")
+            return data
+
 
 class AnisetteBridge:
     """Serves AnisetteV3's anisette data to AltServer-Linux on 127.0.0.1, in the JSON format of a v1 anisette server."""
@@ -1125,18 +1164,27 @@ class AnisetteBridge:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                sim = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("sim", [None])[0]
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                sim = query.get("sim", [None])[0]
                 try:
-                    status, answer = 200, bridge.provider.anisette(sim=sim)
+                    if query.get("reset") == ["1"]:
+                        # AltServer: Apple refused the anisette data's identity (AnisetteDataManager::ResetProvisioning)
+                        status, answer = 200, bridge.provider.reset()
+                    else:
+                        status, answer = 200, bridge.provider.anisette(sim=sim)
                 except AnisetteError as error:
                     print(f"\nCould not get anisette data, so Apple sign-in will fail : {error}")
                     status, answer = 502, {"error": str(error)}
                 body = json.dumps(answer).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    # AltServer stopped waiting (it waits 30 seconds); a new identity is still kept for its next try
+                    pass
 
             def log_message(self, format, *args):
                 pass
@@ -1157,6 +1205,13 @@ class AnisetteBridge:
             except AnisetteError as error:
                 print(f"\nCould not get anisette data yet, Apple sign-in will fail until it works : {error}")
         threading.Thread(target=run, daemon=True).start()
+
+    def reset(self):
+        """The a option: a new anisette identity, for when Apple refused this one on the phone."""
+        try:
+            self.provider.reset()
+        except AnisetteError as error:
+            print(f"Could not set up a new anisette identity : {error}")
 
     def kill(self):
         self.httpd.shutdown()
@@ -2218,6 +2273,9 @@ def main():
         elif option == 'v':
             loopback.setUp()
 
+        elif option == 'a':
+            anisette.reset()
+
         elif option == 'e':
             stopAll()
             break
@@ -2259,6 +2317,9 @@ OPTIONS
     v, --Set up the WireGuard loopback
         Use the WireGuard app instead of LocalDevVPN for AltStore's Remote AltServer : shows the tunnel as a
         QR code to scan in WireGuard, and answers it on this computer whenever the script runs
+    a, --Set up new anisette data
+        When Apple refuses this computer's anisette data (error -29004, "possible environment mismatch"), drop
+        it and set up a new identity. Installing from here does this by itself; use it after the error on the phone
     e, --Exit
         Exit script
     h, --Help

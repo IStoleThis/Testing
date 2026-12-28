@@ -95,6 +95,7 @@ If your Linux distribution requires elevated permissions for USB device access, 
 | `f` | Install an IPA from a file path you choose. |
 | `u` | Install available component updates. |
 | `p` | Show connected devices and their connection mode. |
+| `a` | Set up new anisette data, after Apple refuses it on the phone with `-29004` ("possible environment mismatch"). Installing from the script does this by itself. |
 
 Menu options may vary by platform and the components available on your system. Use the descriptions printed by the running script as the source of truth.
 
