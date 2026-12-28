@@ -1,0 +1,51 @@
+Subject: [PATCH] Ask the anisette server for a new identity when Apple refuses the anisette data
+
+When Apple refuses the anisette data's machine identity (GrandSlam's -29004, "possible environment mismatch", which
+AltSign throws as InvalidAnisetteData), AltServerApp::InstallApplication calls ResetProvisioning() and signs in once
+more 12 seconds later. AltServer-Windows deletes its provisioning files from iTunes' adi folder there. On Linux that
+folder doesn't exist, so the call threw "filesystem error: directory iterator cannot open directory ... [C:\ProgramData\
+Apple Computer\iTunes\adi]", which replaced Apple's error and stopped the retry.
+
+ResetProvisioning() now asks the anisette server for a new identity instead: GET /?reset=1. main.py's anisette bridge
+drops the refused identity and sets up a new one, which the retry signs in with.
+---
+diff --git a/src/AnisetteDataManager.cpp b/src/AnisetteDataManager.cpp
+index 6aa2bfe..ce204e7 100644
+--- a/src/AnisetteDataManager.cpp
++++ b/src/AnisetteDataManager.cpp
+@@ -287,18 +287,24 @@ bool AnisetteDataManager::ReprovisionDevice(std::function<void(void)> provisionC
+ #endif
+ }
+ 
++// Called when Apple refuses the anisette data's machine identity (AltSign's InvalidAnisetteData, e.g. GrandSlam's -29004,
++// "possible environment mismatch"), before AltServerApp::InstallApplication signs in once more. AltServer-Windows
++// deletes its provisioning files from iTunes' adi folder, which doesn't exist here: instead the anisette server
++// (main.py's bridge) drops the refused identity and sets up a new one, which the next sign-in uses.
+ bool AnisetteDataManager::ResetProvisioning()
+ {
+-	std::string adiDirectoryPath = "C:\\ProgramData\\Apple Computer\\iTunes\\adi";
+-
+-	// Remove existing AltServer .pb files so we can create new ones next time we provision this device.
+-	for (const auto& entry : fs::directory_iterator(adiDirectoryPath))
++	try
+ 	{
+-		if (entry.path().extension() == ".altserver")
+-		{
+-			fs::remove(entry.path());
+-		}
++		auto client = web::http::client::http_client(GetAnisetteURL());
++		http_request request(methods::GET);
++		request.set_request_uri(uri_builder(U("/")).append_query(U("reset"), U("1")).to_string());
++		auto response = client.request(request).get();
++		odslog("Asked the anisette server for a new identity: HTTP " << response.status_code());
++		return response.status_code() == status_codes::OK;
++	}
++	catch (std::exception& exception)
++	{
++		odslog("Could not ask the anisette server for a new identity: " << exception.what());
++		return false;
+ 	}
+-
+-	return true;
+ }
+\ No newline at end of file

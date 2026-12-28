@@ -1,0 +1,40 @@
+Subject: [PATCH] Name Xcode in the two-factor requests too, and explain refused anisette data
+
+Since 26 December 2026 Apple wants the app a sign-in is for named in GrandSlam's requests (-20970 otherwise). Patch 0008
+names Xcode in the password steps' client data and headers; Sidelight 1.4.3 and isideload also send
+X-Apple-Client-App-Name in the two-factor requests, which carry no client data, so these do the same.
+
+InvalidAnisetteData (which AltSign throws for GrandSlam's -29004, "possible environment mismatch") said to close
+iTunes and iCloud, which only applies on Windows. On Linux AltServer asks the anisette server for a new identity (patch
+altserver-linux/0004), so the message says that.
+
+Applies after 0008, to upstream_repo (AltServer-Windows 1.5.0) in NyaMisty/AltServer-Linux.
+---
+diff --git a/AltSign/AppleAPI+Authentication.cpp b/AltSign/AppleAPI+Authentication.cpp
+index 0747ea3..a5412c2 100755
+--- a/AltSign/AppleAPI+Authentication.cpp
++++ b/AltSign/AppleAPI+Authentication.cpp
+@@ -958,6 +958,10 @@ pplx::task<bool> AppleAPI::RequestTwoFactorCode(
+ 			{L"Accept-Language", L"en-us"},
+ 			{L"X-Apple-App-Info", L"com.apple.gs.xcode.auth"},
+ 			{L"X-Xcode-Version", L"27.0 (27A5218g)"},
++			// The app the code is for, as in the password steps (patch 0008): Sidelight 1.4.3 and isideload send it
++			// in the two-factor requests too, which have no client data for "capp"
++			{L"X-Apple-Client-App-Name", L"Xcode"},
++			{L"X-Apple-I-Client-Bundle-Id", L"com.apple.dt.Xcode"},
+ 
+ 			{L"X-Apple-Identity-Token", encodedIdentityToken},
+ 			{L"X-Apple-I-MD-M", WideStringFromString(anisetteData->machineID()) },
+diff --git a/AltSign/Error.hpp b/AltSign/Error.hpp
+index 6f04f03..c2fe8d8 100755
+--- a/AltSign/Error.hpp
++++ b/AltSign/Error.hpp
+@@ -331,7 +331,7 @@ public:
+ 				return "Failed to perform authentication handshake with server.";
+ 
+ 			case APIErrorCode::InvalidAnisetteData:
+-				return "Invalid anisette data. Please close both iTunes and iCloud, then try again.";
++				return "Apple refused this computer's anisette data (for example error -29004, \"possible environment mismatch\"). AltServer asked the anisette server for a new identity, so try again.";
+         }
+ 
+ 		return "Unknown error.";
