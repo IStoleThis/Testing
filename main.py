@@ -1176,11 +1176,15 @@ class AnisetteBridge:
                     print(f"\nCould not get anisette data, so Apple sign-in will fail : {error}")
                     status, answer = 502, {"error": str(error)}
                 body = json.dumps(answer).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    # AltServer stopped waiting (it waits 30 seconds); a new identity is still kept for its next try
+                    pass
 
             def log_message(self, format, *args):
                 pass

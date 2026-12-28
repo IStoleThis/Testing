@@ -30,7 +30,7 @@ These errors should not be treated as interchangeable:
 |---|---|---|
 | `-20970` | The original sign-in failure addressed by the client-identity patch. | Confirm that the patched AltStore build is installed and that the IPA came from a successful build. |
 | HTTP 503 | A server returned an unavailable or unsuccessful response. The message alone does not identify which component caused it. | Record whether it came from an Anisette provider or Apple's authentication endpoint; retry later if it appears transient. |
-| `-29004` | An environment/client compatibility failure reported during authentication. | Check which Anisette/Remote AltServer path was selected and whether the error follows a particular provider. |
+| `-29004` | "Possible environment mismatch": Apple refuses the anisette identity (the machine record Apple issued when the anisette data was set up), not the account. Since 22 December 2026 it refuses most identities set up without a serial number. | Installing from the script replaces the identity by itself and signs in again. After the error on the phone, choose `a` in the script, then try again. With Remote AltServer, choose another Remote AltServer so AltStore sets up a new identity. |
 | Anisette connection error | AltStore could not obtain the required Anisette response from the selected provider. | Check provider availability and network connectivity. |
 
 A successful normal Wi-Fi refresh does not prove that Remote AltServer is configured correctly. Remote AltServer is an optional, separate path. If ordinary Wi-Fi refresh works but Remote AltServer fails, disable **Prefer Remote AltServer** until that separate path is diagnosed.

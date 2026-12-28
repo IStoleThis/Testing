@@ -71,17 +71,41 @@ On top of AltServer-Linux `78764512` (`versions.env` pins every source):
   `Content-Type`, `Accept: */*`, `User-Agent` and `X-MMe-Client-Info` only, and every anisette value in `cpd`), and the
   whole sign-in again after HTTP 503 at either password step (see above). The log says what Apple answered, for
   example `GrandSlam answered complete with HTTP 503 (a web page of 190 bytes).`
-- `patches/upstream/0008-…`: identifies the Xcode client in GrandSlam `cpd` and the init/complete request headers, and
-  adds the client name to trusted-device two-factor requests. This fixes Apple's December 25, 2026 rejection of
-  unnamed app sign-ins with `-20970`.
+- `patches/upstream/0008-…`: identifies the Xcode client in GrandSlam `cpd` and the init/complete request headers.
+  This fixes Apple's December 25, 2026 rejection of unnamed app sign-ins with `-20970`.
+- `patches/upstream/0009-…`: names Xcode in the two-factor requests too (`X-Apple-Client-App-Name` and
+  `X-Apple-I-Client-Bundle-Id`; they carry no `cpd`), as Sidelight 1.4.3 and isideload do. Refused anisette data now
+  says that AltServer asked for a new identity, instead of AltServer-Windows' advice to close iTunes and iCloud.
 - `patches/altserver-linux/0002-…`: AltServer-Linux reads that User-Agent from an optional `User-Agent` field of the
   anisette server's JSON and fetches fresh anisette data between sign-in steps.
 - `patches/altserver-linux/0003-…`: AltServer-Linux passes Apple's resync value to the anisette server as `?sim=`.
+- `patches/altserver-linux/0004-…`: when Apple refuses the anisette data's machine identity (GrandSlam `-29004`, see
+  below), AltServer asks the anisette server for a new identity (`GET /?reset=1`) and signs in again 12 seconds later.
+  AltServer-Windows deletes its provisioning files from iTunes' `adi` folder there; on Linux that threw
+  `filesystem error: directory iterator cannot open directory ... [C:\ProgramData\Apple Computer\iTunes\adi]`,
+  which hid Apple's error and stopped the second try.
 - `patches/altserver-linux/0001-…`: the old ldid needed Windows paths rewritten while building; the new one handles
   both separators, so the rewrite step only renames `main()`.
 
 The signatures it makes have the structure AltServer 1.7.4 makes: hash agility attributes covering both code
 directories and canonically ordered DER entitlements, where v0.0.5 covered only the SHA-256 code directory.
+
+## Refused anisette identities (-29004)
+
+Since 22 December 2026 Apple has answered the first password step with `-29004`, "This action could not be completed
+due to possible environment mismatch" (`GrandSlam error -29004 (hsc 433)` in AltServer's log), for more and more newly
+set-up anisette identities: about half at first, about 19 of 20 by the 25th. The answer belongs to the identity (the
+machine record Apple issues when it is set up), not to the account, the password or the headers, so a refused identity
+fails at every sign-in, and Apple answers before it checks the account, so retries don't lock it. On 26 December Apple
+accepted 43 of 43 identities whose set-up sent the serial number `C02000000000` and 0 of 26 without it
+([Sidelight 1.4.3](https://github.com/second-light/Sidelight/blob/main/docs/apple-changes.md); iloader and isideload
+send it too). It is nobody's Mac: the fourth character of a real 12-character serial is a letter.
+
+So `main.py` sends that serial in a new identity's set-up requests (`ANISETTE_SET_UP_SERIAL`; sign-ins still send `0`),
+and when Apple refuses an identity anyway, AltServer asks for a new one (patch `altserver-linux/0004`) and signs in
+again with it. After two refused identities, new ones are set up without the serial, in case Apple stops taking it. The
+`a` option in the script does the same by hand, for when the phone shows the error: AltStore signs in on the phone
+with the anisette data AltServer gives it, so the phone uses the computer's identity too.
 
 ## Building it yourself
 
@@ -591,5 +615,8 @@ packaging, and presence of the patch; it cannot prove Apple will accept the
 anisette identity. Upstream AltSign PR #68 has a report that the new identity
 passes Apple's `-20970` rejection but then receives `-29004` during
 anisette screening. Do not interpret a successful build as a successful
-Apple sign-in. If `-29004` appears, stop and diagnose the anisette identity
-before repeatedly retrying.
+Apple sign-in. `-29004` is a refused anisette identity: see "Refused
+anisette identities (-29004)" above. The build also sets up Remote
+AltServer's own anisette identities with the serial number Apple accepts;
+one AltStore already set up without it stays refused until another Remote
+AltServer is chosen, which makes AltStore set up a new one.
